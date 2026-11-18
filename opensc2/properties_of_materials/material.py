@@ -319,6 +319,8 @@ ALIASES = {
     "aluminium_6063": "al6063",
     "aluminum_6063": "al6063",
     "stainless_steel": "ss",
+    "glass_epoxy": "ge",
+    "glass-epoxy": "ge",
 }
 
 

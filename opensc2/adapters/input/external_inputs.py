@@ -78,6 +78,12 @@ class FileExternalInputReader:
             partner_x_start, partner_x_end, conductance_per_metre
             [, temperature_exponent, reference_temperature, saturation_temperature]
 
+        or, with the insulation conductivity taken from a material
+        correlation (e.g. ``ge``, glass-epoxy):
+
+            x_low, x_high, partner_conductor, partner_component,
+            partner_x_start, partner_x_end, shape_factor, material
+
         Blank lines and lines starting with ``#`` are skipped. A relative
         file name is resolved against the directory of the conductor
         definition (structure elements file)."""
@@ -90,6 +96,27 @@ class FileExternalInputReader:
             if not line or line.startswith("#"):
                 continue
             parts = [entry.strip() for entry in line.split(",")]
+            if len(parts) > 7 and not _is_number(parts[7]):
+                # Material law: column 7 is the shape factor, column 8 the
+                # material name.
+                if len(parts) > 8:
+                    raise ValueError(
+                        f"{path}: a transverse coupling row with the material "
+                        f"{parts[7]!r} takes no further columns: {line!r}"
+                    )
+                rows.append(
+                    TransverseCouplingRow(
+                        x_low=float(parts[0]),
+                        x_high=float(parts[1]),
+                        partner_conductor=parts[2],
+                        partner_component=parts[3],
+                        partner_x_start=float(parts[4]),
+                        partner_x_end=float(parts[5]),
+                        conductance=float(parts[6]),
+                        material=parts[7].lower(),
+                    )
+                )
+                continue
             rows.append(
                 TransverseCouplingRow(
                     x_low=float(parts[0]),
@@ -105,3 +132,11 @@ class FileExternalInputReader:
                 )
             )
         return tuple(rows)
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True

@@ -1,0 +1,590 @@
+% !TeX spellcheck = en_US
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\dd}{\mathrm{d}}
+
+\title{Revised Transverse Heat Exchange Model of OPENSC$^2$:\\
+Pairwise Conservative Coupling of Non-Matching Conductor Meshes\\
+and Glass-Epoxy Material Law}
+\author{Laura A. M. D'Angelo}
+\date{%
+	{\small Stellarator Reactor Studies, Max Planck Institute for Plasma Physics, Greifswald (Germany)}\\[2ex]%
+	November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+The transverse heat exchange through the winding insulation, declared
+with the input \code{transverse\_coupling\_file}, couples positions of solid components
+that are adjacent in the winding but far apart, or on different conductors,
+in the one-dimensional model. Until now each side of a contact computed its
+own nodal heat source from an interpolated partner temperature. The
+integrated exchange of the two sides was equal and opposite only when both
+sides had the same length and the same mesh. The exchange is now evaluated
+once per contact, on the common overlap partition of the two meshes with a
+two-point Gauss rule, and the same flux is applied to both sides with
+opposite sign. The integrated exchange is equal and opposite to round-off
+for any pair of lengths, meshes and conductance laws. In addition, the
+insulation conductance can now follow the thermal conductivity correlation
+of a material instead of a prescribed power law. For glass-epoxy the
+contact is then described by its geometry alone, and the exchanged flux is
+the difference of the conductivity integral of the material between the two
+temperatures. The W7-X winding-pack decks use this law. This note states
+the previous model and its defects, derives the revised model in the form
+that is implemented, lists the code changes and records the verification.
+\end{abstract}
+
+\section{Summary of the changes}
+
+Table~\ref{tab:changes} compares the previous and the revised model of one
+contact between a side $A$ and a side $B$. Symbols are defined in
+Sect.~\ref{sec:model}.
+
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.5}
+\begin{tabular}{@{}p{3.3cm}p{5.6cm}p{6.1cm}@{}}
+\toprule
+ & Previous & Revised \\
+\midrule
+Evaluation &
+twice, once by each side, at the nodes of that side &
+once per contact, at the Gauss points of the overlap partition \\
+Partner temperature &
+interpolated at the mapped positions of the local nodes &
+both temperatures interpolated at the same quadrature points \\
+Contact conductance &
+$g\,L_A$ seen from $A$, $g\,L_B$ seen from $B$ &
+$G = g\,(L_A + L_B)/2$ for both sides \\
+Integrated exchange of the two sides &
+equal and opposite only for $L_A = L_B$ and identical meshes &
+equal and opposite to round-off, always \\
+Contact ends inside an element &
+whole nodes are selected &
+ends are partition points; integrated exactly \\
+Time level of the two temperatures &
+previous step; a conductor without network ports solved later in the step
+saw the updated field of its partner &
+start of the time-step attempt for both sides, whatever the solve order \\
+One-sided rows &
+accepted &
+rejected at start-up (except \code{BOUNDARY} rows) \\
+Insulation conductance &
+power law $g\,(\min(T_{\text{mean}}, T_{\text{sat}})/T_{\text{ref}})^{n}$
+with prescribed $g$, $n$, $T_{\text{ref}}$, $T_{\text{sat}}$ &
+the power law, or a material law: shape factor $S$ times the conductivity
+integral of the material (Sect.~\ref{sec:material}) \\
+\bottomrule
+\end{tabular}
+\caption{Previous and revised model of one transverse contact.}
+\label{tab:changes}
+\end{table}
+
+Consequences for users:
+\begin{itemize}
+\item The existing input format is still read. Every contact must be listed from both
+      sides with the same conductance law, as all existing decks already do.
+      A row without a reciprocal row, a pair of rows that disagree on the
+      conductance law, and an interval outside the conductor mesh now raise
+      a \code{ValueError} at start-up.
+\item The meaning of the conductance column changes for contacts between
+      intervals of unequal length: $g$ is now referred to the mean of the
+      two lengths. For equal lengths nothing changes.
+\item Results of decks with transverse coupling change. On matching meshes
+      and equal lengths the change is confined to the nodes at the two ends
+      of every contact and to the quadrature of the temperature-dependent
+      conductance. For contacts of unequal length the exchanged power
+      changes by up to half of the relative length difference on each side.
+\item A row can name an insulation material instead of the power-law
+      parameters (Sect.~\ref{sec:input}). All decks of \code{models/w7x}
+      with transverse conduction now use the glass-epoxy law. Their
+      transverse conductance at the operating temperature is about six
+      times the previous value (Table~\ref{tab:conductance}).
+\item Checkpoints are unaffected: the exchange is recomputed from the
+      temperature fields at every step and holds no state.
+\end{itemize}
+
+\section{Previous model and its defects}
+\label{sec:previous}
+
+A row of the coupling file of a component maps the interval
+$[x_{\text{low}}, x_{\text{high}}]$ of that component linearly onto an
+interval of a partner component. The previous model evaluated, at every
+local node $x_i$ inside the interval,
+\begin{equation}
+q(x_i) = g_{\text{eff}}\,\bigl[T_{\text{partner}}(x_{p,i}) - T(x_i)\bigr],
+\qquad
+g_{\text{eff}} = g\,\Bigl(\frac{\min(T_{\text{mean}}, T_{\text{sat}})}{T_{\text{ref}}}\Bigr)^{n},
+\label{eq:previous}
+\end{equation}
+with $g$ in \si{\watt\per\metre\per\kelvin}, the partner temperature
+interpolated linearly at the mapped position $x_{p,i}$, and
+$T_{\text{mean}}$ the mean of the two temperatures. The partner evaluated
+the same expression from its own row at its own nodes. The two results are
+antisymmetric node by node if the nodes of the two sides map onto each
+other. Otherwise the power integrated over the two sides does not cancel,
+for four reasons.
+
+\begin{enumerate}
+\item \textbf{Unequal lengths.} $g$ is a conductance per metre of the local
+      conductor. Side $A$ integrates to $g\,L_A\,\overline{\Delta T}$ and
+      side $B$ to $-g\,L_B\,\overline{\Delta T}$. The imbalance is the
+      factor $L_B/L_A$ and does not vanish under mesh refinement. In the
+      W7-X decks the contacts between double layers of different length
+      (\SI{144.5}{\metre} to \SI{164.5}{\metre}) have $L_B/L_A$ between
+      0.973 and 1.028.
+\item \textbf{Unequal meshes.} Interpolating $T_B$ at the nodes of $A$ and
+      $T_A$ at the nodes of $B$ gives two different quadratures of the same
+      integral. The difference is of second order in the element size for
+      smooth profiles and larger across a quench front.
+\item \textbf{Contact ends.} The node selection
+      $x_{\text{low}} \le x_i \le x_{\text{high}}$ rounds each contact to
+      whole nodes, differently on the two sides.
+\item \textbf{Solve order.} Conductors without network ports are solved one
+      after the other inside a time step. The later conductor of a pair read
+      the already updated temperature of the earlier one.
+\end{enumerate}
+
+\section{Revised model}
+\label{sec:model}
+
+\subsection{Continuous form}
+
+A contact is parametrised by $s \in [0,1]$. The positions on the two sides
+are
+\begin{equation}
+x_A(s) = a_0 + s\,(a_1 - a_0), \qquad x_B(s) = b_0 + s\,(b_1 - b_0),
+\end{equation}
+with $[a_0, a_1]$ the local interval of the row and $b_0$, $b_1$ the partner
+interval ($b_1 < b_0$ encodes reversed orientation). The interval lengths
+are $L_A = |a_1 - a_0|$ and $L_B = |b_1 - b_0|$. The contact has the total
+conductance
+\begin{equation}
+G = g\,\frac{L_A + L_B}{2} \qquad [\si{\watt\per\kelvin}],
+\label{eq:G}
+\end{equation}
+which is the input conductance per metre times the mean length of the two
+intervals. The power that flows from $B$ to $A$ per unit of $s$ is
+\begin{equation}
+\phi(s) = G\,g_{\text{rel}}\bigl(T_{\text{mean}}(s)\bigr)\,
+\bigl[T_B(s) - T_A(s)\bigr],
+\qquad
+g_{\text{rel}} = \Bigl(\frac{\min(T_{\text{mean}}, T_{\text{sat}})}{T_{\text{ref}}}\Bigr)^{n},
+\label{eq:phi}
+\end{equation}
+with $T_A(s) = T_A(x_A(s))$, $T_B(s) = T_B(x_B(s))$ and
+$T_{\text{mean}} = (T_A + T_B)/2$. The same $\phi$ enters the energy
+equation of $A$ with a positive sign and that of $B$ with a negative sign.
+
+\subsection{Discrete form}
+
+The temperature of a solid component is piecewise linear on its mesh, with
+the nodal shape functions $N_i^A$ and $N_j^B$. The weak form of the source
+gives the nodal powers
+\begin{equation}
+F_i^A = \int_0^1 N_i^A\bigl(x_A(s)\bigr)\,\phi(s)\,\dd s, \qquad
+F_j^B = -\int_0^1 N_j^B\bigl(x_B(s)\bigr)\,\phi(s)\,\dd s
+\qquad [\si{\watt}].
+\label{eq:weak}
+\end{equation}
+The integrals are evaluated on the \emph{overlap partition}: the union of
+the nodes of $A$ inside the contact, the nodes of $B$ inside the contact and
+the two contact ends, all expressed in $s$. On each of its segments both
+temperature fields and all shape functions are linear. Every segment
+$[s_k, s_{k+1}]$ carries the two-point Gauss--Legendre rule
+\begin{equation}
+s_q = \frac{s_k + s_{k+1}}{2} \pm \frac{s_{k+1} - s_k}{2\sqrt{3}},
+\qquad
+w_q = \frac{s_{k+1} - s_k}{2},
+\end{equation}
+so that $\sum_q w_q = 1$. The flux is evaluated once per quadrature point,
+\begin{equation}
+\Phi_q = w_q\,G\,g_{\text{rel}}\bigl(T_{\text{mean}}(s_q)\bigr)\,
+\bigl[T_B(s_q) - T_A(s_q)\bigr] \qquad [\si{\watt}],
+\label{eq:Phiq}
+\end{equation}
+and distributed to the two nodes of each side that enclose the point:
+\begin{equation}
+F_i^A = \sum_q N_i^A\bigl(x_A(s_q)\bigr)\,\Phi_q, \qquad
+F_j^B = -\sum_q N_j^B\bigl(x_B(s_q)\bigr)\,\Phi_q .
+\label{eq:distribute}
+\end{equation}
+With the interpolation matrices $P_A$ and $P_B$ from the nodes to the
+quadrature points ($(P_A)_{qi} = N_i^A(x_A(s_q))$), this reads
+\begin{equation}
+\boldsymbol F^A = P_A^{\mathsf T}\,\boldsymbol\Phi, \qquad
+\boldsymbol F^B = -P_B^{\mathsf T}\,\boldsymbol\Phi, \qquad
+\boldsymbol\Phi = D\,\bigl(P_B\,\boldsymbol T^B - P_A\,\boldsymbol T^A\bigr),
+\qquad D = \operatorname{diag}\bigl(w_q\,G\,g_{\text{rel},q}\bigr).
+\label{eq:matrix}
+\end{equation}
+
+\paragraph{Conservation.} The shape functions of a mesh sum to one at every
+point, so
+\begin{equation}
+\sum_i F_i^A = \sum_q \Phi_q = -\sum_j F_j^B .
+\label{eq:conservation}
+\end{equation}
+This holds for any lengths, any two meshes, any position of the contact
+ends and any conductance law, because both sides use the same numbers
+$\Phi_q$. It does not depend on the accuracy of the quadrature.
+
+\paragraph{Accuracy.} For a temperature-independent conductance the
+integrand of Eq.~\eqref{eq:weak} is a quadratic polynomial on every
+segment, which the two-point rule integrates exactly. For $n \neq 0$ the
+rule is of fourth order in the segment length.
+
+\paragraph{Dissipation.} The contact contributes the operator
+$[P_B\ \ {-P_A}]^{\mathsf T} D\,[P_B\ \ {-P_A}]$ to the joint system of the
+two sides. It is symmetric and positive semidefinite, so the exchange never
+increases the temperature difference between the two sides in the mean.
+
+\paragraph{Contact within one component.} For a turn-to-turn contact both
+sides are intervals of the same component. Eq.~\eqref{eq:distribute} is
+applied unchanged; both sets of nodal powers are added to the same
+component and their sum is zero.
+
+\subsection{Material law of the insulation}
+\label{sec:material}
+
+The power law of Eq.~\eqref{eq:phi} needs four parameters that have to be
+estimated for every deck. The conductance of an insulation layer of width
+$w$ (the contact width, perpendicular to the conductor axis) and thickness
+$d$ follows from the conductivity $k(T)$ of its material:
+\begin{equation}
+g(T) = S\,k(T), \qquad S = \frac{w}{d},
+\end{equation}
+with the dimensionless shape factor $S$ of the contact. The temperature
+varies across the layer from $T_A$ to $T_B$, and $k$ varies with it. For
+steady conduction through the layer the heat flux density is constant, and
+integrating Fourier's law across the thickness gives
+\begin{equation}
+\dot q = \frac{1}{d}\int_{T_A}^{T_B} k(T)\,\dd T
+       = \frac{K(T_B) - K(T_A)}{d},
+\qquad
+K(T) = \int_{T_0}^{T} k(T')\,\dd T' ,
+\label{eq:kirchhoff}
+\end{equation}
+with the conductivity integral $K$ [\si{\watt\per\metre}]. This is exact
+for any temperature dependence of $k$; no mean temperature has to be
+chosen. The lower limit $T_0$ drops out of the difference. The heat
+capacity of the layer is not part of the contact; it belongs to the
+insulation component of the conductor model.
+
+With a material law the flux of Eq.~\eqref{eq:phi} becomes
+\begin{equation}
+\phi(s) = S\,\frac{L_A + L_B}{2}\,
+\Bigl[K\bigl(T_B(s)\bigr) - K\bigl(T_A(s)\bigr)\Bigr],
+\label{eq:phi-material}
+\end{equation}
+and the quadrature flux of Eq.~\eqref{eq:Phiq}
+\begin{equation}
+\Phi_q = w_q\,S\,\frac{L_A + L_B}{2}\,
+\Bigl[K\bigl(T_B(s_q)\bigr) - K\bigl(T_A(s_q)\bigr)\Bigr].
+\label{eq:Phiq-material}
+\end{equation}
+The partition, the Gauss points and the distribution of
+Eq.~\eqref{eq:distribute} are unchanged, so the conservation property of
+Eq.~\eqref{eq:conservation} holds as before. Since $K$ increases
+monotonically with $T$, the flux always has the sign of $T_B - T_A$. The
+integrand is no longer a polynomial; the two-point rule is of fourth order
+in the segment length.
+
+\paragraph{Evaluation of $K$.} $K$ is tabulated once per material, on
+\num{20001} logarithmically spaced temperatures between \SI{1}{\kelvin} and
+\SI{1000}{\kelvin} with the trapezoidal rule, and interpolated linearly.
+Differences of the table agree with an adaptive quadrature of $k$ to a
+relative \num{e-6}. Temperatures outside the table are clipped, as in the
+material correlations. Any material of the registry in
+\code{material.py} (package \code{properties\_of\_materials}) whose
+conductivity depends on the temperature alone can be named; metals, whose conductivity depends on
+the magnetic field and the residual resistivity ratio, are rejected.
+
+\paragraph{Glass-epoxy.} For the material \code{ge} the conductivity is
+the Cryosoft correlation that the code already uses for glass-epoxy
+components (function \code{thermal\_conductivity\_ge}). The W7-X conductor has an aluminium jacket of
+\SI{16}{\milli\metre} width and an insulation of \SI{0.6}{\milli\metre}
+on every face, so that a turn is \SI{17.2}{\milli\metre} wide. The
+insulation is a component of the conductor model with its own temperature,
+connected to the jacket through a contact resistance. A transverse contact
+connects the insulation components of two neighbouring turns and spans two
+half insulation layers. The decks therefore use
+$w = \SI{16}{\milli\metre}$ and $d = \SI{0.6}{\milli\metre}$, that is
+$S = 26.67$, for all contacts. The previous conductance of
+\SI{0.7}{\watt\per\metre\per\kelvin} had been estimated from
+$w \approx \SI{18}{\milli\metre}$ and $d \approx \SI{0.8}{\milli\metre}$,
+with an assumed conductivity of
+\SI{0.03}{\watt\per\metre\per\kelvin} at \SI{10}{\kelvin} and an assumed
+exponent of 1.5. Table~\ref{tab:conductance} compares the two laws. The
+material law conducts six to eight times more at the operating temperature
+and about as much at \SI{40}{\kelvin}; above, the previous law was capped
+and the material law keeps rising.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}rccc@{}}
+\toprule
+$T$ (K) & Previous law (W\,m$^{-1}$K$^{-1}$) &
+Glass-epoxy law, $S\,k(T)$ (W\,m$^{-1}$K$^{-1}$) & Ratio \\
+\midrule
+4.5 & 0.21 & 1.69 & 8.0 \\
+6.2 & 0.34 & 2.15 & 6.3 \\
+10 & 0.70 & 2.84 & 4.1 \\
+20 & 1.98 & 4.05 & 2.0 \\
+40 & 5.60 & 6.21 & 1.1 \\
+60 & 5.60 & 8.16 & 1.5 \\
+100 & 5.60 & 11.17 & 2.0 \\
+\bottomrule
+\end{tabular}
+\caption{Conductance per metre of a W7-X turn or layer contact at equal
+temperatures on both sides: previous power law ($g = 0.7$, $n = 1.5$,
+$T_{\text{ref}} = \SI{10}{\kelvin}$, $T_{\text{sat}} = \SI{40}{\kelvin}$)
+and glass-epoxy law with $S = 26.67$.}
+\label{tab:conductance}
+\end{table}
+
+For unequal temperatures the effective conductivity of
+Eq.~\eqref{eq:kirchhoff} is the mean of $k$ between $T_A$ and $T_B$.
+Evaluating $k$ at the mean temperature instead, as the power law does,
+would overestimate it by \SIrange{1}{2}{\percent} for glass-epoxy between
+\SI{6.2}{\kelvin} and \SIrange{20}{80}{\kelvin}.
+
+\subsection{Coupling to the energy equation}
+
+The solid energy equation takes its sources as a nodal linear power $q_i$
+(\si{\watt\per\metre}) and integrates it with the consistent load of the
+linear element: an element of length $h$ with the nodal values $q_L$, $q_R$
+contributes $h\,(2 q_L + q_R)/6$ and $h\,(q_L + 2 q_R)/6$ to its two nodes
+(\code{build\_elslod}). The column sums of this load matrix are the lumped
+node lengths $\ell_i$, half of the length of each adjacent element. The
+nodal powers are therefore converted with
+\begin{equation}
+q_i = \frac{F_i}{\ell_i},
+\label{eq:lumped}
+\end{equation}
+and the power that reaches the energy equation of the component is
+$\sum_i \ell_i\,q_i = \sum_i F_i$ exactly. The existing source path, the
+field \code{transverse\_coupling\_linear\_power} and all outputs derived
+from it are unchanged. The consistent load spreads the power of a node over
+its two neighbours; this redistributes power within one side and does not
+affect Eq.~\eqref{eq:conservation}.
+
+On matching meshes and equal lengths, with linear temperature profiles and
+constant conductance, Eq.~\eqref{eq:lumped} reproduces the previous nodal
+value $g\,(T_B - T_A)$ at every node in the interior of a contact. The
+nodes at the two ends of a contact differ, because the previous model
+attributed a full node length to them.
+
+\subsection{Time level}
+
+All contacts are evaluated once per time-step attempt, after the common
+time step has been set and before the heat source of any conductor is
+built. Both sides of a contact therefore use the temperature fields at the
+start of the attempt, also when the two conductors are solved one after the
+other, and when a step is rejected and repeated the exchange is recomputed
+from the restored state. The optional Picard passes re-evaluate the other
+sources at the provisional temperature but keep the transverse exchange of
+the attempt, since updating one side alone would break
+Eq.~\eqref{eq:conservation}. The coupling remains explicit in time.
+
+\subsection{Boundary rows}
+
+A row with the partner conductor \code{BOUNDARY} is a one-sided sink into a
+reservoir of fixed temperature. It has no second side and is still
+evaluated at the local nodes with Eq.~\eqref{eq:previous}, with $g$ per
+metre of the local conductor. With a material law the nodal value is
+$q(x_i) = S\,[K(T_{\text{boundary}}) - K(T(x_i))]$.
+
+\section{Input and validation}
+\label{sec:input}
+
+The file holds one row per contact side. With the power law the format is
+unchanged,
+\begin{center}
+\code{x\_low, x\_high, partner\_conductor, partner\_component,
+partner\_x\_start, partner\_x\_end, g [, n, T\_ref, T\_sat]},
+\end{center}
+and with a material law the row is
+\begin{center}
+\code{x\_low, x\_high, partner\_conductor, partner\_component,
+partner\_x\_start, partner\_x\_end, S, material},
+\end{center}
+where \code{material} is a name of the material registry (\code{ge},
+\code{glass\_epoxy} or \code{glass-epoxy} for glass-epoxy) and $S$ the
+shape factor. A non-numeric eighth column selects the material law. Rows of
+both kinds can be mixed in one file.
+At start-up the rows of all components are matched into contacts. Two rows
+are reciprocal if each names the component of the other, the local interval
+of one is the partner interval of the other, and both state the same
+orientation; interval ends are compared with a tolerance of
+\SI{1e-6}{\metre}. The following inputs raise an error:
+\begin{itemize}
+\item a row that names a partner that no conductor provides
+      (\code{KeyError}, as before);
+\item a row without a reciprocal row on its partner;
+\item two reciprocal rows with different $g$, $n$, $T_{\text{ref}}$,
+      $T_{\text{sat}}$, $S$ or material (the material names are compared
+      literally);
+\item an unknown material, a material whose conductivity depends on more
+      than the temperature, or further columns after the material name;
+\item an empty interval, or an interval that extends beyond the conductor
+      mesh.
+\end{itemize}
+A contact listed several times is evaluated several times, as before. All
+38 decks with coupling files in the repository (W7-X, HELIAS-VIPER and the
+mesh-resolution study) pass the matching. Outside \code{models/w7x} all
+decks keep their power-law rows.
+
+\section{Changes to the code}
+
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{@{}p{6.4cm}p{8.9cm}@{}}
+\toprule
+File & Change \\
+\midrule
+\code{opensc2/components/solid/\newline transverse\_coupling.py} &
+New \code{TransversePair} (overlap partition, Gauss points and shape-function
+weights, built once; flux and nodal powers per evaluation),
+\code{TransverseExchange} (all contacts of a simulation; \code{evaluate()}
+writes the nodal linear power of every participating component;
+\code{net\_power()} is a conservation diagnostic),
+\code{match\_reciprocal\_rows} and \code{build\_transverse\_exchange}.
+\code{build\_transverse\_patches} is replaced by
+\code{build\_boundary\_patches}. New \code{conductivity\_integral}
+(tabulated $K$ of a material, cached). \\
+\code{opensc2/components/solid/\newline solid\_component.py} &
+New attribute \code{transverse\_pair\_linear\_power}.
+\code{get\_transverse\_coupling} reads it and adds the \code{BOUNDARY}
+patches (power law or material law); it no longer interpolates partner
+temperatures. \\
+\code{opensc2/application/\newline build\_simulation.py} &
+\code{wire\_transverse\_coupling} builds the boundary patches and returns
+the exchange, which is stored on the simulation context. \\
+\code{opensc2/runtime/context.py} &
+New field \code{transverse\_exchange}. \\
+\code{opensc2/application/\newline transient\_loop.py} &
+\code{ctx.transverse\_exchange.evaluate()} at the start of every time-step
+attempt. \\
+\code{opensc2/ports/external\_inputs.py} &
+New row field \code{material}; documentation of the row. \\
+\code{opensc2/adapters/input/\newline external\_inputs.py} &
+The reader accepts material rows. \\
+\code{opensc2/properties\_of\_materials/\newline material.py} &
+Aliases \code{glass\_epoxy} and \code{glass-epoxy} of \code{ge}. \\
+\code{models/w7x/wp\_model\_full},\newline
+\code{wp\_model\_no\_induced\_losses},\newline \code{wp\_model\_no\_network},\newline
+\code{wp\_model\_increased\_resistance\_*} &
+\code{transverse\_CONDUCTOR\_*.csv}: all 390 rows of every deck changed
+from \code{0.7, 1.5, 10, 40} to \code{26.666667, ge}. \\
+\code{tests/test\_transverse\_coupling.py} &
+Rewritten for the pairwise model and the material law
+(Sect.~\ref{sec:verification}). \\
+\code{docs/architecture.md},\newline \code{CHANGELOG.md} &
+Updated. \\
+\bottomrule
+\end{tabular}
+\caption{Code changes.}
+\label{tab:code}
+\end{table}
+
+The partition and the shape-function weights depend only on the two meshes
+and are computed once at start-up. One evaluation costs two interpolations
+and two scatter operations per contact.
+
+\section{Verification}
+\label{sec:verification}
+
+\paragraph{Unit tests.} \code{tests/test\_transverse\_coupling.py} checks,
+with prescribed temperature fields:
+\begin{itemize}
+\item the closed form $q = g\,(T_B - T_A)$ at the interior nodes and the
+      exact integrated power on matching meshes, for both orientations;
+\item the mean-length conductance of Eq.~\eqref{eq:G} for intervals of
+      \SI{4}{\metre} and \SI{6}{\metre}, and that no power is deposited
+      outside the contact;
+\item conservation for conductors of \SI{10}{\metre} and \SI{13}{\metre}
+      with 37 and 22 elements, contact ends inside elements, a steep
+      Gaussian profile on one side, both orientations, with and without
+      temperature-dependent conductance: the integrated powers of the two
+      sides cancel to a relative $10^{-12}$;
+\item exactness of the integrated power for constant conductance against an
+      independent integration of the piecewise-linear temperature
+      difference;
+\item conservation of a contact within one component;
+\item the temperature-dependent conductance below and at the saturation
+      temperature;
+\item the \code{BOUNDARY} sink, the opt-in behaviour (no file, zero power)
+      and the four input errors;
+\item for the glass-epoxy law: the conductivity integral against an
+      adaptive quadrature of the correlation, the closed form
+      $q = S\,[K(T_B) - K(T_A)]$, conservation on unequal lengths and
+      meshes, the \code{BOUNDARY} sink and the input errors.
+\end{itemize}
+
+\paragraph{W7-X winding-pack deck.} The deck
+\code{models/w7x/wp\_model\_no\_network} (six double layers, 195 contacts)
+was run on a reduced mesh of 1400 elements per conductor for
+\SI{0.3}{\second} (13 steps), first with the power-law rows and then with
+the glass-epoxy rows ($S = 26.67$). Table~\ref{tab:w7x} lists the net power of
+all contacts, that is the sum over all components of the integrated
+transverse source, which should vanish. For the power-law rows the previous
+(nodal) model is evaluated on the same temperature fields for comparison. The gross exchange is
+$\sum_q |\Phi_q|$ over all contacts. The synthetic state places a Gaussian
+hot zone of \SI{12}{\metre} width at a different position in every double
+layer (peak temperatures \SIrange{26}{76}{\kelvin}).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lccc@{}}
+\toprule
+State & Gross (W) & Net, previous (W) & Net, revised (W) \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{Power-law rows}} \\
+During the run (13 steps) &
+\numrange{1.5e-4}{9.6e-3} & -- & $\le \num{4.3e-19}$ \\
+End of the run &
+\num{1.07e-2} & \num{-4.2e-4} & \num{-2.2e-19} \\
+Synthetic hot zones &
+\num{3.66e4} & \num{6.08} & \num{-3.6e-12} \\
+\multicolumn{4}{@{}l}{\emph{Glass-epoxy rows}} \\
+During the run (13 steps) &
+\numrange{9.5e-4}{5.0e-2} & -- & $\le \num{3.3e-18}$ \\
+End of the run &
+\num{5.30e-2} & -- & \num{-2.2e-18} \\
+Synthetic hot zones &
+\num{5.67e4} & -- & \num{1.8e-12} \\
+\bottomrule
+\end{tabular}
+\caption{Gross exchange and net power of all transverse contacts of the W7-X
+winding-pack deck (1400 elements per conductor).}
+\label{tab:w7x}
+\end{table}
+
+The net power of the previous model is small compared with the gross
+exchange because most contacts connect turns of the same double layer,
+which have equal length and the same mesh. The error is concentrated in the
+contacts between double layers.
+
+\paragraph{Not done.} The full-length quench simulations with the revised
+model were started on 17 November 2026 and are not evaluated here. The
+effect of the pairwise evaluation and of
+the glass-epoxy law on the quench propagation and on the published W7-X
+results is not quantified here. The contacts between double layers use
+the same shape factor as those within a double layer; an additional
+interlayer sheet is not modeled.
+
+\end{document}

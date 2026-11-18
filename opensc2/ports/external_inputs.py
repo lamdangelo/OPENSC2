@@ -15,12 +15,25 @@ from typing import Any, NamedTuple, Protocol
 
 
 class TransverseCouplingRow(NamedTuple):
-    """One patch of a transverse insulation-coupling file: local nodes with
-    x in [x_low, x_high] exchange heat with the partner component between
-    partner_x_start and partner_x_end (see
-    components.solid.transverse_coupling). A partner conductor named
+    """One patch of a transverse insulation-coupling file: the interval
+    [x_low, x_high] of the component exchanges heat with the partner
+    component between partner_x_start and partner_x_end (a decreasing
+    partner interval encodes reversed orientation). Every contact must be
+    listed from both sides with the same conductance law; the contact then
+    has the total conductance g * (L_local + L_partner) / 2 (see
+    components.solid.transverse_coupling).
+
+    The insulation conductance follows one of two laws. With ``material``
+    empty, ``conductance`` is g in W/(m K) and scales with the power law
+    (min(T_mean, saturation_temperature) / reference_temperature) **
+    temperature_exponent. With ``material`` set (a name of
+    properties_of_materials.material, e.g. ``ge`` for glass-epoxy),
+    ``conductance`` is the dimensionless shape factor of the contact
+    (contact width over insulation thickness) and multiplies the thermal
+    conductivity correlation of that material; the power-law fields are
+    then unused. A partner conductor named
     ``BOUNDARY`` is a fixed-temperature reservoir whose temperature (K) is
-    held in ``partner_component``."""
+    held in ``partner_component``; it needs no reciprocal row."""
 
     x_low: float
     x_high: float
@@ -28,10 +41,11 @@ class TransverseCouplingRow(NamedTuple):
     partner_component: str
     partner_x_start: float
     partner_x_end: float
-    conductance: float  # W/(m K)
+    conductance: float  # W/(m K); shape factor (-) if ``material`` is set
     temperature_exponent: float = 0.0
     reference_temperature: float = 1.0
     saturation_temperature: float = math.inf
+    material: str = ""
 
     @property
     def is_boundary(self) -> bool:

@@ -39,8 +39,11 @@ class SolidComponent(Component):
         self.external_inputs = external_inputs
         # Transverse insulation coupling (components.solid.transverse_coupling):
         # the patch rows of operations.transverse_coupling_file are read once
-        # here; the application layer maps them onto the meshes
-        # (transverse_patches) once every conductor exists.
+        # here; the application layer resolves them once every conductor
+        # exists: BOUNDARY rows into the nodal transverse_patches, all other
+        # rows into the pairs of the simulation-wide TransverseExchange,
+        # which writes transverse_pair_linear_power (W/m per node; None for
+        # a component in no pair).
         file_name = operations.transverse_coupling_file
         self.transverse_coupling_rows = (
             external_inputs.transverse_coupling_rows(file_name)
@@ -48,44 +51,44 @@ class SolidComponent(Component):
             else ()
         )
         self.transverse_patches = []
+        self.transverse_pair_linear_power = None
 
     # end method __init__ (cdp, 11/2020)
 
     def get_transverse_coupling(self, conductor):
-        """Nonlocal transverse-conduction linear power (W/m) at nodal points.
+        """Nonlocal transverse-conduction power through the insulation.
 
-        File-driven heat exchange between winding-geometry-adjacent
-        positions (turn-to-turn and layer-to-layer contact through the
-        insulation) that the 1D metric cannot see. Each row of
-        ``operations.transverse_coupling_file`` is a patch (see
-        ports.external_inputs.TransverseCouplingRow): local nodes with x in
-        [x_low, x_high] map linearly onto the partner interval (a decreasing
-        interval encodes reversed orientation) and exchange
+        Collects the linear power (W/m) the component exchanges with the
+        winding-geometry-adjacent positions listed in
+        ``operations.transverse_coupling_file`` (rows: see
+        ports.external_inputs.TransverseCouplingRow).
 
-            q(x) = g_eff * (T_partner(x_p) - T_local(x))   [W/m],
+        * Contacts with another component (or another interval of this
+          component) are evaluated pairwise by
+          components.solid.transverse_coupling.TransverseExchange, once per
+          time-step attempt and before any heat source is built
+          (application.transient_loop). This method only reads the result,
+          ``self.transverse_pair_linear_power``. The integrated exchange of
+          every pair is equal and opposite to round-off for any pair of
+          lengths and meshes, and both sides use the same (previous-step)
+          temperature fields whatever the solve order of the conductors.
+        * BOUNDARY rows are one-sided sinks into a fixed-temperature
+          reservoir, evaluated here at the local nodes with x in
+          [x_low, x_high]:
 
-        with g in W/(m*K). The three optional trailing columns model the
-        temperature dependence of the insulation conductivity:
+              q(x) = g_eff * (T_boundary - T_local(x))   [W/m],
+              g_eff = g * (min(T_mean, T_sat) / T_ref) ** n,
 
-            g_eff = g * (min(T_mean, T_sat) / T_ref) ** n,
+          with g in W/(m*K) and T_mean the arithmetic mean of the two
+          temperatures (defaults n = 0: constant conductance). A row that
+          names a material instead gives the shape factor S of the contact
+          and exchanges q(x) = S * (K(T_boundary) - K(T_local(x))) with
+          the conductivity integral K of that material.
 
-        with T_mean the arithmetic mean of the two coupled temperatures
-        (defaults n = 0: constant conductance). Patches may overlap (a
-        node can face a layer neighbour and two turn neighbours
-        simultaneously); contributions accumulate. Both temperatures are
-        those at source-build time: network-coupled conductors are all
-        prepared before any solve of the step, so the exchange uses
-        previous-step fields on both sides and every patch pair (listed on
-        both partners with the same conductance) is exactly antisymmetric -
-        no spurious energy. (Conductors without network ports step inside
-        the same loop iteration, so a later conductor sees its partner's
-        already-updated field; see docs/architecture.md.)
-
-        The patches come from ``self.transverse_patches``, resolved by
-        application.build_simulation.wire_transverse_coupling. The result
-        is stored in ``node_fields.transverse_coupling_linear_power``
-        (nodes, 1) and added to the Gauss-point sources in
-        ``thermal.heat_sources``.
+        Contributions accumulate (a node can face a layer neighbour and two
+        turn neighbours simultaneously). The result is stored in
+        ``node_fields.transverse_coupling_linear_power`` (nodes, 1) and
+        added to the Gauss-point sources in ``thermal.heat_sources``.
         """
         if not self.node_fields.has("transverse_coupling_linear_power"):
             # First call happens during conductor initialization, before
@@ -94,39 +97,40 @@ class SolidComponent(Component):
                 (conductor.mesh.number_of_nodes, 1)
             )
             return
-        if not self.transverse_patches:
+        if not self.transverse_patches and self.transverse_pair_linear_power is None:
             return
         power = self.node_fields.transverse_coupling_linear_power
-        power[:, 0] = 0.0
+        if self.transverse_pair_linear_power is None:
+            power[:, 0] = 0.0
+        else:
+            power[:, 0] = self.transverse_pair_linear_power
         local_temperature = self.node_fields.temperature.ravel()
         for patch in self.transverse_patches:
+            # Fixed-temperature boundary partner (e.g. the winding-pack
+            # casing acting as a cold heat sink on the edge layers). The
+            # exchange is one-sided: heat leaves the winding into an
+            # infinite reservoir held at ``boundary_temperature``.
             indices = patch["indices"]
-            partner = patch["partner"]
-            if partner is None:
-                # Fixed-temperature boundary partner (e.g. the winding-pack
-                # casing acting as a cold heat sink on the edge layers). The
-                # exchange is one-sided: heat leaves the winding into an
-                # infinite reservoir held at ``boundary_temperature``.
-                partner_temperature = patch["boundary_temperature"]
-            else:
-                partner_temperature = np.interp(
-                    patch["partner_x"],
-                    partner["coordinates"],
-                    partner["component"].node_fields.temperature.ravel(),
-                )
+            boundary_temperature = patch["boundary_temperature"]
             conductance = patch["conductance"]
+            if patch["conductivity_integral"] is not None:
+                # Material law: shape factor times the difference of the
+                # conductivity integral of the insulation material.
+                power[indices, 0] += conductance * (
+                    patch["conductivity_integral"](boundary_temperature)
+                    - patch["conductivity_integral"](local_temperature[indices])
+                )
+                continue
             if patch["temperature_exponent"] != 0.0:
                 mean_temperature = np.minimum(
-                    0.5 * (
-                        partner_temperature + local_temperature[indices]
-                    ),
+                    0.5 * (boundary_temperature + local_temperature[indices]),
                     patch["saturation_temperature"],
                 )
                 conductance = conductance * (
                     mean_temperature / patch["reference_temperature"]
                 ) ** patch["temperature_exponent"]
             power[indices, 0] += conductance * (
-                partner_temperature - local_temperature[indices]
+                boundary_temperature - local_temperature[indices]
             )
 
     def initialize_heat_flux_schedule(self, time_stepping: TimeSteppingSettings):

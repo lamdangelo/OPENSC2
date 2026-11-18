@@ -96,13 +96,13 @@ regression, checkpoint-restart SHA and verification tests.
 
 ## Known physics caveats (recorded, not changed by the refactoring)
 
-* Transverse insulation coupling evaluates both temperatures at
-  source-build time. Network-coupled conductors are all prepared before the
-  shared solve of a step, so every patch pair is exactly antisymmetric. A
-  conductor without network ports is stepped inside the same loop iteration
-  (`application/transient_loop.py`), so a later conductor in the list reads
-  its partner's already-updated field; the exchange is then not exactly
-  antisymmetric for such pairs.
+* Transverse insulation coupling is evaluated pairwise, once per
+  time-step attempt and before any conductor is prepared or solved
+  (`application/transient_loop.py` calls `ctx.transverse_exchange.evaluate()`).
+  Both sides of a contact receive the same flux with opposite sign, so the
+  integrated exchange is equal and opposite to round-off for any pair of
+  lengths and meshes and whatever the solve order of the conductors; see
+  `docs/revised_transverse_heat_model.tex`.
 
 ## Remaining debt (ratchet baselines)
 

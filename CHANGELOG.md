@@ -6,6 +6,14 @@ All notable changes to OPENSC² are documented in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Material law for the transverse insulation coupling: a patch row
+  `..., shape_factor, material` (for example `26.67, ge`) takes the insulation
+  conductance from the thermal conductivity correlation of the material; the
+  exchanged flux is the shape factor times the difference of the conductivity
+  integral between the two temperatures.
+
 ### Changed
 
 - Performance of the time loop (about 2.2 times faster on the W7-X
@@ -24,6 +32,20 @@ All notable changes to OPENSC² are documented in this file. The format follows
 - `electrical_resistivity_cu_nist` (copper and MgB2 modules) now warns when a
   point is out of range (RRR <= 1, negative field, non-positive
   temperature); the check was ineffective before.
+- Transverse insulation coupling (`transverse_coupling_file`) is evaluated
+  pairwise: the two reciprocal rows of a contact form one pair whose flux is
+  computed once on the overlap partition of the two meshes (two-point Gauss
+  rule) and applied to both sides with opposite sign. The integrated exchange
+  is equal and opposite to round-off for any pair of lengths and meshes. The
+  contact conductance is `g * (L_local + L_partner) / 2`. Results of decks
+  with transverse coupling change slightly. See
+  `docs/revised_transverse_heat_model.tex`.
+- The W7-X winding-pack decks with transverse conduction (`models/w7x`) use
+  the glass-epoxy material law (shape factor 26.67: 16 mm jacket width over
+  0.6 mm of insulation) instead of the power law.
+- A non-`BOUNDARY` patch row without a reciprocal row on its partner, with a
+  reciprocal row that disagrees on the conductance law, or with an interval
+  outside the mesh now raises `ValueError` at start-up.
 
 ## [2.0.0] - 2026-10-09
 

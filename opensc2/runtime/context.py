@@ -33,6 +33,9 @@ class SimulationContext:
     hydraulic_network: Optional[Any] = None
     qsources: Dict[str, Any] = field(default_factory=dict)
     conductor_contacts: Any = None  # conductor-to-conductor thermal contact matrix
+    # Pairwise transverse insulation coupling between solid components
+    # (components.solid.transverse_coupling.TransverseExchange).
+    transverse_exchange: Optional[Any] = None
     output_paths: Dict[str, str] = field(default_factory=dict)
     diagnostics: Any = NULL_DIAGNOSTICS
     # Rollback of rejected time steps (ports.state_snapshot); without it

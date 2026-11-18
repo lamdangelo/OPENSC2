@@ -92,6 +92,12 @@ def run_transient(
             ctx.simulation_time_step = np.max(time_step)
             ctx.simulation_time.append(ctx.simulation_time[-1] + ctx.simulation_time_step)
             observers.on_step_started(target)
+            # Transverse insulation coupling: every contact is evaluated once
+            # from the fields at the start of the attempt, before any
+            # conductor is prepared or solved, so both sides of a contact
+            # receive the same flux with opposite sign.
+            if ctx.transverse_exchange:
+                ctx.transverse_exchange.evaluate()
             for conductor in conductors:
                 if conductor.inputs.current_mode != CurrentMode.CURRENT_NOT_DEFINED:
                     conductor.electric_method()
