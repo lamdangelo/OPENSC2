@@ -689,8 +689,10 @@ def test_heat_pulse_redistributes_and_pressurizes_the_loop(tmp_path):
     # Energy transport: the expelled hot fluid warms both manifolds -- the
     # return one through the ported outlets, the supply one through the
     # back-flowing inlets (observed at the end of the run: supply
-    # 4.5 -> ~5.0 K, return -> ~5.2 K); the control supply only ever sees
-    # the 4.5 K bath through the pump and must stay there.
+    # 4.5 -> ~4.9 K, return -> ~5.2 K); the control supply only ever sees
+    # the 4.5 K bath through the pump and must stay there, up to the
+    # pressure work V beta T dp/dt of the loop's mild settling transient
+    # (observed: +5e-5 K).
     temperature = {
         name: {
             node: run.hydraulic_network.node_temperature_of(node)
@@ -699,26 +701,47 @@ def test_heat_pulse_redistributes_and_pressurizes_the_loop(tmp_path):
         for name, run in runs.items()
     }
     np.testing.assert_allclose(
-        temperature["control"]["supply"], 4.5, rtol=1.0e-9
+        temperature["control"]["supply"], 4.5, atol=1.0e-3
     )
     assert temperature["pulsed"]["supply"] > 4.6
     assert temperature["pulsed"]["return"] > temperature["control"]["return"]
 
     # Thermal-expansion pressurization: the warming manifolds inflate the
-    # loop pressure (observed: supply 600 -> ~639 kPa), the pump is pushed
-    # down (backward through) its droop curve and the drain vents the
-    # expansion surplus into the bath.
+    # loop pressure, the pump is pushed down (backward through) its droop
+    # curve and the drain vents the expansion surplus into the bath.
+    # Asserted on the recorded histories, not on the end state: with the
+    # pressure work V beta T dp/dt in the node balance the supply
+    # manifold peaks higher (observed: 600 kPa -> 1.12 MPa at 5.28 K
+    # around t = 1 s) and then cools as it decompresses, so by the end of
+    # the run the excess has relaxed (observed: ~605 kPa, pump forward
+    # again, drain below the control while the loop re-contracts).
+    history = {
+        name: pd.read_csv(
+            Path(run.dict_path["Output_Time_evolution_CONDUCTOR_1_dir"])
+            / "hydraulic_network_te.tsv",
+            sep="\t",
+        )
+        for name, run in runs.items()
+    }
+    peak_supply_pressure = {
+        name: frame["pressure_supply (Pa)"].max()
+        for name, frame in history.items()
+    }
+    assert (
+        peak_supply_pressure["pulsed"]
+        > peak_supply_pressure["control"] + 1.0e4
+    )
     supply_pressure = {
         name: run.hydraulic_network.node_pressure_of("supply")
         for name, run in runs.items()
     }
-    assert supply_pressure["pulsed"] > supply_pressure["control"] + 1.0e4
+    assert history["pulsed"]["mass_flow_rate_pump (kg/s)"].min() < 0.0
+    assert history["control"]["mass_flow_rate_pump (kg/s)"].min() > 0.0
     assert pump["pulsed"] < pump["control"]
-    drain = {
-        name: run.hydraulic_network.branch_mass_flow_of("drain")
-        for name, run in runs.items()
-    }
-    assert drain["pulsed"] > drain["control"]
+    assert (
+        history["pulsed"]["mass_flow_rate_drain (kg/s)"].max()
+        > history["control"]["mass_flow_rate_drain (kg/s)"].max()
+    )
 
     # The network state time evolution is written next to the channel time
     # evolutions: header + one row per time level (t = 0 and 25 fixed steps

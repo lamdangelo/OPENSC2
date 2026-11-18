@@ -148,7 +148,11 @@ def _collect_network_state(state: dict, network) -> None:
     _put(state, "network/node_pressure", network.node_pressure)
     _put(state, "network/branch_mass_flow", network.branch_mass_flow)
     _put(state, "network/node_temperature", network.node_temperature)
-    _put(state, "network/node_temperature_rate", network.node_temperature_rate)
+    _put(
+        state,
+        "network/node_advective_temperature_rate",
+        network.node_advective_temperature_rate,
+    )
     _put(state, "network/solution_history", network._solution_history)
     _put(state, "network/previous_source", network._previous_source)
     _put(state, "network/last_source", network._last_source)
@@ -329,7 +333,16 @@ def _restore_network_state(archive, network) -> None:
     network.node_pressure[...] = archive["network/node_pressure"]
     network.branch_mass_flow[...] = archive["network/branch_mass_flow"]
     network.node_temperature[...] = archive["network/node_temperature"]
-    network.node_temperature_rate[...] = archive["network/node_temperature_rate"]
+    if "network/node_advective_temperature_rate" not in archive:
+        raise ValueError(
+            "The checkpoint predates the isentropic node compliance of the "
+            "hydraulic network (it stores the total node temperature rate, "
+            "not its advective part) and cannot be restarted with this "
+            "version: rerun the producing simulation."
+        )
+    network.node_advective_temperature_rate[...] = archive[
+        "network/node_advective_temperature_rate"
+    ]
     network._solution_history[...] = archive["network/solution_history"]
     network._previous_source = _get(archive, "network/previous_source")
     network._last_source = _get(archive, "network/last_source")

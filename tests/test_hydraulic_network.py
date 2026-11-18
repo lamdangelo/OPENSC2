@@ -17,6 +17,7 @@ The solver tests compare against closed-form references:
 
 import numpy as np
 import pytest
+from scipy.optimize import brentq
 
 import opensc2.adapters.fluid_properties.coolprop_provider as cpi
 from opensc2.conductor.conductor_flags import MethodFlag
@@ -445,22 +446,22 @@ def filling_network(method, volume=1.0e-3, pressure_step=5.0e3,
     return network, initial_pressure, pressure_step, resistance
 
 
-def test_node_capacitance_is_volume_rho_kappa():
+def test_node_capacitance_is_volume_rho_isentropic_kappa():
     network, initial_pressure, _, _ = filling_network(
         MethodFlag.BACKWARD_EULER
     )
     properties = cpi.compute_properties(
         FluidType.HELIUM,
-        {"rho": "Dmass", "kappa": "isothermal_compressibility"},
+        {"rho": "Dmass", "sound_speed": "speed_of_sound"},
         HELIUM_TEMPERATURE,
         initial_pressure,
     )
-    expected = (
-        1.0e-3 * float(properties["rho"][0]) * float(properties["kappa"][0])
-    )
+    # kappa_s = kappa_T - beta^2 T / (rho cp) = 1 / (rho a^2): the node
+    # compliance is V / a^2, checked against the independent sound speed.
+    expected = 1.0e-3 / float(properties["sound_speed"][0]) ** 2
     vessel = network.node_index["vessel"]
     assert network.node_capacitance[vessel] == pytest.approx(
-        expected, rel=1.0e-12
+        expected, rel=1.0e-6
     )
 
 
@@ -469,6 +470,10 @@ def test_transient_node_filling_follows_rc_time_constant():
         MethodFlag.BACKWARD_EULER
     )
     vessel = network.node_index["vessel"]
+    # The pressure work V beta T dp/dt heats the vessel while it fills;
+    # the inflow renews a negligible share of the vessel mass over the
+    # transient, so the vessel compresses isentropically and the node
+    # compliance C = V rho kappa_s sets the time constant.
     time_constant = resistance * network.node_capacitance[vessel]
     time_step = time_constant / 100.0
 
@@ -548,18 +553,47 @@ def test_time_evolution_record():
 # --------------------------------------------------------------------- #
 
 
+def network_enthalpy(network, temperature, pressure):
+    """Specific enthalpy from the property provider of the network."""
+    return float(
+        np.ravel(
+            network.fluid_properties.properties(
+                {"enthalpy": "Hmass"},
+                np.atleast_1d(float(temperature)),
+                np.atleast_1d(float(pressure)),
+            )["enthalpy"]
+        )[0]
+    )
+
+
+def temperature_of_enthalpy(network, enthalpy, pressure, low, high):
+    """T with h(pressure, T) = enthalpy (bracketed root)."""
+    return brentq(
+        lambda temperature: network_enthalpy(network, temperature, pressure)
+        - enthalpy,
+        low,
+        high,
+        xtol=1.0e-13,
+    )
+
+
 def test_zero_volume_junction_mixes_inflow_temperatures():
     # Two reservoirs at different temperatures feed a zero-volume junction
-    # that drains into a sink: one step after the (isothermal) steady state
-    # the junction must sit at the flow-weighted enthalpy mixture of its
-    # inflows. The cold feed is declared with reversed orientation
+    # that drains into a sink: the junction must sit at the flow-weighted
+    # ENTHALPY mixture of its inflows, h(p_j, T_j) = sum(mdot h_up) /
+    # sum(mdot) with h_up at the reservoir pressure and temperature (the
+    # valves are isenthalpic). The secant cp of the inflow terms is frozen
+    # at the old junction temperature, so the mixture is reached by the
+    # Picard iteration of consecutive steps (observed: 6 digits after the
+    # second step). The cold feed is declared with reversed orientation
     # (junction -> cold), so its physical inflow carries a negative branch
     # flow and exercises the upwind selection.
     hot_temperature, cold_temperature = 4.8, 4.4
+    feed_pressure = 6.0e5
     network = build_network(
         [
-            reservoir("hot", 6.0e5, temperature=hot_temperature),
-            reservoir("cold", 6.0e5, temperature=cold_temperature),
+            reservoir("hot", feed_pressure, temperature=hot_temperature),
+            reservoir("cold", feed_pressure, temperature=cold_temperature),
             reservoir("sink", 5.0e5),
             internal("junction", 5.5e5),
         ],
@@ -570,20 +604,26 @@ def test_zero_volume_junction_mixes_inflow_temperatures():
         ],
     )
     network.solve_steady_state()
-    network.step(1.0)
+    for _ in range(8):
+        network.step(1.0)
 
     hot_flow = network.branch_mass_flow_of("feed_hot")
     cold_flow = -network.branch_mass_flow_of("feed_cold")
     assert hot_flow > 0.0 and cold_flow > 0.0
-    cp = network.branch_isobaric_specific_heat
-    hot_advective = hot_flow * cp[network.branch_index["feed_hot"]]
-    cold_advective = cold_flow * cp[network.branch_index["feed_cold"]]
-    expected = (
-        hot_advective * hot_temperature + cold_advective * cold_temperature
-    ) / (hot_advective + cold_advective)
+    mixture_enthalpy = (
+        hot_flow * network_enthalpy(network, hot_temperature, feed_pressure)
+        + cold_flow * network_enthalpy(network, cold_temperature, feed_pressure)
+    ) / (hot_flow + cold_flow)
+    expected = temperature_of_enthalpy(
+        network,
+        mixture_enthalpy,
+        network.node_pressure_of("junction"),
+        cold_temperature - 0.2,
+        hot_temperature + 0.2,
+    )
     junction_temperature = network.node_temperature_of("junction")
     assert cold_temperature < junction_temperature < hot_temperature
-    assert junction_temperature == pytest.approx(expected, rel=1.0e-12)
+    assert junction_temperature == pytest.approx(expected, rel=1.0e-9)
 
     # The mixture is algebraic (no storage): further steps hold it.
     network.step(1.0)
@@ -595,17 +635,20 @@ def test_zero_volume_junction_mixes_inflow_temperatures():
 def test_volume_node_temperature_relaxation():
     # A compliant vessel initialized at the hydraulic fixed point between a
     # hot feed and a cold sink: the flow is steady from the start and the
-    # vessel temperature relaxes towards the feed temperature with
-    # tau = (rho V cp)_node / (mdot cp_feed). The first step must match the
-    # backward Euler update with the frozen coefficients exactly; the full
-    # trajectory follows the analytic exponential (small temperature span,
-    # so the refrozen properties barely drift).
+    # vessel temperature relaxes towards the ARRIVAL temperature of the
+    # feed, h(p_vessel, T_arr) = h(p_feed, T_feed) (isenthalpic valve),
+    # with tau = (rho V cp)_node / (mdot cp_bar), cp_bar the secant cp of
+    # the inflow between the vessel and the feed temperature. The first
+    # step must match the backward Euler update with the frozen
+    # coefficients exactly; the full trajectory follows the analytic
+    # exponential (small temperature span, so the refrozen properties
+    # barely drift).
     hot_temperature, initial_temperature = 4.6, 4.5
-    initial_pressure = 5.0e5
+    initial_pressure, feed_pressure = 5.0e5, 5.05e5
     volume = 1.0e-3
     network = build_network(
         [
-            reservoir("bath_hot", 5.05e5, temperature=hot_temperature),
+            reservoir("bath_hot", feed_pressure, temperature=hot_temperature),
             reservoir("sink", 4.95e5),
             internal("vessel", initial_pressure, volume=volume),
         ],
@@ -623,9 +666,19 @@ def test_volume_node_temperature_relaxation():
         * network.node_density[vessel]
         * network.node_isobaric_specific_heat[vessel]
     )
-    advective = mass_flow * network.branch_isobaric_specific_heat[
-        network.branch_index["fill"]
-    ]
+    vessel_pressure = network.node_pressure_of("vessel")
+    feed_enthalpy_at_vessel_pressure = network_enthalpy(
+        network, hot_temperature, vessel_pressure
+    )
+    secant_specific_heat = (
+        feed_enthalpy_at_vessel_pressure
+        - network_enthalpy(network, initial_temperature, vessel_pressure)
+    ) / (hot_temperature - initial_temperature)
+    throttling_source = mass_flow * (
+        network_enthalpy(network, hot_temperature, feed_pressure)
+        - feed_enthalpy_at_vessel_pressure
+    )
+    advective = mass_flow * secant_specific_heat
     time_constant = heat_capacity / advective
     time_step = time_constant / 50.0
 
@@ -633,6 +686,7 @@ def test_volume_node_temperature_relaxation():
     expected_first = (
         heat_capacity / time_step * initial_temperature
         + advective * hot_temperature
+        + throttling_source
     ) / (heat_capacity / time_step + advective)
     assert network.node_temperature_of("vessel") == pytest.approx(
         expected_first, rel=1.0e-12
@@ -643,17 +697,85 @@ def test_volume_node_temperature_relaxation():
         network.step(time_step)
         temperatures.append(network.node_temperature_of("vessel"))
     times = time_step * np.arange(1, 101)
-    analytic = hot_temperature + (
-        initial_temperature - hot_temperature
+    arrival_temperature = temperature_of_enthalpy(
+        network,
+        network_enthalpy(network, hot_temperature, feed_pressure),
+        vessel_pressure,
+        initial_temperature,
+        hot_temperature + 0.1,
+    )
+    analytic = arrival_temperature + (
+        initial_temperature - arrival_temperature
     ) * np.exp(-times / time_constant)
     deviation = np.abs(np.array(temperatures) - analytic) / (
-        hot_temperature - initial_temperature
+        arrival_temperature - initial_temperature
     )
     assert deviation.max() < 0.05
     assert np.all(np.diff(temperatures) > 0.0), "heating must be monotone"
     # Thermal expansion of the heated vessel acts as a mass source in the
     # node balance and must lift the vessel pressure off the fixed point.
     assert network.node_pressure_of("vessel") > initial_pressure
+
+
+def test_rigid_node_pressure_work_heats_on_compression():
+    # Filling a rigid vessel with fluid at its own temperature through an
+    # isenthalpic valve: the temperature part cp_bar * (T_up - T_n) of the
+    # enthalpy inflow vanishes at the old state (secant fallback to the
+    # node cp), so the temperature change of a step is the pressure work
+    # V beta T dp/dt plus the throttling source
+    # mdot_in * [h(p_up, T) - h(p_n_old, T)], shared between the node
+    # storage and the inflow renewal:
+    #   (rho V cp / dt + mdot_in cp) (T_new - T_old)
+    #       = V beta T_old dp/dt + mdot_in * [h(p_up, T) - h(p_n_old, T)].
+    network, initial_pressure, pressure_step, _ = filling_network(
+        MethodFlag.BACKWARD_EULER
+    )
+    time_step = 1.0e-3
+    vessel = network.node_index["vessel"]
+    network.step(time_step)
+    # Properties are still frozen at the old state of this step.
+    volume = network.node_volume[vessel]
+    specific_heat = network.node_isobaric_specific_heat[vessel]
+    pressure_rate = (
+        network.node_pressure_of("vessel") - initial_pressure
+    ) / time_step
+    assert pressure_rate > 0.0
+    mass_flow = network.branch_mass_flow_of("fill")
+    pressure_work = (
+        volume
+        * network.node_expansion_coefficient[vessel]
+        * HELIUM_TEMPERATURE
+        * pressure_rate
+    )
+    throttling_source = mass_flow * (
+        network_enthalpy(
+            network, HELIUM_TEMPERATURE, initial_pressure + pressure_step
+        )
+        - network_enthalpy(network, HELIUM_TEMPERATURE, initial_pressure)
+    )
+    assert pressure_work > 0.0
+    expected_rise = (pressure_work + throttling_source) / (
+        volume * network.node_density[vessel] * specific_heat / time_step
+        + mass_flow * specific_heat
+    )
+    rise = network.node_temperature_of("vessel") - HELIUM_TEMPERATURE
+    assert rise == pytest.approx(expected_rise, rel=1.0e-9)
+    # Only the advective share of the temperature rate is kept as the
+    # explicit expansion source of the next mass balance (the
+    # pressure-work share is in the isentropic compliance):
+    # H_adv / (rho V cp) with H_adv = throttling source - mdot_in cp rise.
+    # The tolerance covers the round-off of the rate, which is recovered
+    # as a difference of temperature rates (one ulp of T over the step).
+    expected_rate = (
+        throttling_source - mass_flow * specific_heat * rise
+    ) / (volume * network.node_density[vessel] * specific_heat)
+    assert network.node_advective_temperature_rate[
+        vessel
+    ] == pytest.approx(
+        expected_rate,
+        rel=1.0e-6,
+        abs=4.0 * np.spacing(HELIUM_TEMPERATURE) / time_step,
+    )
 
 
 def test_internal_node_unknown_index():
@@ -709,8 +831,11 @@ def test_set_reservoir_state_drives_flow_and_temperature():
     # A driver-prescribed reservoir schedule: after raising the supply
     # pressure and temperature between steps, the algebraic valve flow
     # follows the new pressure difference at once and the (zero-volume)
-    # junction takes the new upstream temperature through the enthalpy
-    # balance.
+    # junction takes the enthalpy of the new upstream state through the
+    # enthalpy balance: one step gives
+    #   cp_bar (T_up - T_j) + h(p_up, T_up) - h(p_j_old, T_up) = 0,
+    # the upstream temperature shifted by the throttling of the valve
+    # (secant cp and pressures frozen at the old junction state).
     resistance = 1.0e9
     network = build_network(
         [
@@ -729,13 +854,22 @@ def test_set_reservoir_state_drives_flow_and_temperature():
     )
     assert network.node_temperature_of("junction") == pytest.approx(4.5)
 
+    old_pressure = network.node_pressure_of("junction")
     network.set_reservoir_state("supply", pressure=7.0e5, temperature=4.8)
     network.step(1.0e-3)
     assert network.branch_mass_flow_of("feed") == pytest.approx(
         2.0e5 / (2 * resistance), rel=1.0e-9
     )
+    upstream_enthalpy_at_junction = network_enthalpy(network, 4.8, old_pressure)
+    secant_specific_heat = (
+        upstream_enthalpy_at_junction
+        - network_enthalpy(network, 4.5, old_pressure)
+    ) / (4.8 - 4.5)
+    expected = 4.8 + (
+        network_enthalpy(network, 4.8, 7.0e5) - upstream_enthalpy_at_junction
+    ) / secant_specific_heat
     assert network.node_temperature_of("junction") == pytest.approx(
-        4.8, rel=1.0e-9
+        expected, rel=1.0e-9
     )
 
     with pytest.raises(ValueError, match="not a reservoir"):

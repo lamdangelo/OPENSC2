@@ -9,7 +9,10 @@ with the reservoir pressures acting as fixed sources. Mass balance of
 internal node i (the KCL analog, with the compliance of a real-fluid
 volume):
 
-    C_i dp_i/dt + sum_b N[i, b] * mdot_b = q_i,   C_i = V_i * (rho*kappa_T)_old
+    C_i dp_i/dt + sum_b N[i, b] * mdot_b = q_i,   C_i = V_i * (rho*kappa_s)_old
+
+(isentropic compliance and an advective-heating part of q_i, see the
+energy transport paragraph below)
 
 and momentum balance of branch b oriented from node u to node v (the KVL +
 resistance/inertance analog):
@@ -20,7 +23,7 @@ where N is the oriented incidence matrix (+1 leaving, -1 entering), L_b the
 inertance (length/cross_section for pipes; the density cancels in the
 mass-flow formulation) and R_b the Picard-linearized resistance. Every
 coefficient is frozen at the previous state -- density, viscosity and
-isothermal compressibility through the shared CoolProp interface (same
+compressibility through the shared CoolProp interface (same
 cached property table as the channels), the friction factor at the previous
 Reynolds number times the previous flow magnitude -- exactly the
 linearize-at-old-state pattern of the 1D solver (see
@@ -30,14 +33,25 @@ advances a time step; there is no sub-iteration.
 Energy transport (stage 4): the internal node temperatures are advanced by
 a segregated backward Euler step of the node enthalpy balances after every
 pressure/flow solve (:meth:`update_node_temperatures`) -- inflows carry
-the upstream temperature, outflows the node's own well-mixed temperature.
-The resulting temperature rate feeds the thermal-expansion part of the
-node mass storage,
+the upstream temperature, outflows the node's own well-mixed temperature,
+and the pressure work V beta T dp/dt of the rigid volume enters as an
+explicit source built from the pressure rate of the solve just completed.
+The node mass storage depends on the temperature as well,
 
     d(rho V)/dt = V * (rho kappa_T dp/dt - rho beta dT/dt),
 
-into the next step's mass balance as a lagged known source (heating a
-node acts as a mass source pushing flow out).
+and dT/dt is eliminated with the node enthalpy balance
+rho V cp dT/dt = H_adv + V beta T dp/dt (H_adv the advective heating
+sum_inflows mdot_in cp (T_up - T_n)):
+
+    d(rho V)/dt = V rho kappa_s dp/dt - (beta / cp) * H_adv,
+    kappa_s = kappa_T - beta^2 T / (rho cp).
+
+The pressure part of the temperature dependence is therefore implicit, as
+the isentropic compliance C = V rho kappa_s of the mass matrix; only the
+advective heating remains as an explicit known source of the mass balance
+(heating a node by hot inflow acts as a mass source pushing flow out),
+taken from the temperature update of the previous step.
 
 Time discretization mirrors the conductor (theta family and variable-step
 BDF2, selected with conductor_flags.MethodFlag). Rows without a storage
@@ -91,6 +105,10 @@ _NODE_PROPERTY_ALIASES = {
     "isobaric_expansion_coefficient": "isobaric_expansion_coefficient",
     "total_isobaric_specific_heat": "Cpmass",
 }
+_ENTHALPY_ALIAS = {"total_enthalpy": "Hmass"}
+# Below this |T_up - T_n| (K) the secant cp of an inflow term falls back to
+# the node cp (0/0 guard; the term itself is negligible there).
+SECANT_MINIMUM_TEMPERATURE_DIFFERENCE = 1.0e-6
 _BRANCH_PROPERTY_ALIASES = {
     "total_density": "Dmass",
     "total_dynamic_viscosity": "viscosity",
@@ -218,10 +236,12 @@ class HydraulicNetwork:
         self.branch_inertance = np.array(
             [branch.resolved_inertance() for branch in self.branch_inputs]
         )
-        # Temperature rate of change of the last completed step (zero at
-        # reservoirs): the lagged dT/dt of the thermal-expansion source in
-        # the node mass balances.
-        self.node_temperature_rate = np.zeros(number_of_nodes)
+        # Advective part of the temperature rate of change of the last
+        # completed step, H_adv / (rho V cp) (zero at reservoirs and at
+        # zero-volume nodes): the lagged explicit thermal-expansion source
+        # of the node mass balances. The pressure-work part of dT/dt is
+        # not in here; it is implicit in the isentropic node_capacitance.
+        self.node_advective_temperature_rate = np.zeros(number_of_nodes)
 
         # Channel-style friction models of the pipe branches.
         self._friction_models = {
@@ -403,7 +423,12 @@ class HydraulicNetwork:
 
     def update_properties(self):
         """Freeze the fluid properties at the current (old) state: node
-        compliance C = V * rho * kappa_T and branch density/viscosity.
+        compliance C = V * rho * kappa_s and branch density/viscosity.
+
+        kappa_s = kappa_T - beta^2 T / (rho cp) is built from the same
+        frozen beta, rho and cp that the pressure work of
+        update_node_temperatures uses, so the compliance and the
+        temperature update describe one and the same node mass change.
 
         The branch state point is the mean pressure of its end nodes at the
         temperature of the upstream node (by the current flow sign; the
@@ -421,10 +446,14 @@ class HydraulicNetwork:
         self.node_expansion_coefficient = node_properties[
             "isobaric_expansion_coefficient"
         ]
+        isentropic_compressibility = (
+            node_properties["isothermal_compressibility"]
+            - self.node_expansion_coefficient ** 2
+            * self.node_temperature
+            / (self.node_density * self.node_isobaric_specific_heat)
+        )
         self.node_capacitance = (
-            self.node_volume
-            * self.node_density
-            * node_properties["isothermal_compressibility"]
+            self.node_volume * self.node_density * isentropic_compressibility
         )
         upstream = np.where(
             self.branch_mass_flow >= 0.0, self._branch_from, self._branch_to
@@ -583,15 +612,17 @@ class HydraulicNetwork:
         stiffness[:number_of_internal, number_of_internal:] = (
             internal_incidence
         )
-        # Thermal-expansion part of the node mass storage, known from the
-        # segregated temperature update of the previous step (see the
-        # module docstring): heating a node expands the fluid and acts as
-        # a mass source pushing flow out.
+        # Thermal-expansion part of the node mass storage that is not
+        # already in the isentropic compliance: the advective heating
+        # (beta / cp) * H_adv, known from the segregated temperature
+        # update of the previous step (see the module docstring). Heating
+        # a node by hot inflow expands the fluid and acts as a mass source
+        # pushing flow out.
         expansion_source = (
             self.node_volume
             * self.node_density
             * self.node_expansion_coefficient
-            * self.node_temperature_rate
+            * self.node_advective_temperature_rate
         )
         for local, node_index in enumerate(self.internal_node_indices):
             source[local] = (
@@ -759,6 +790,32 @@ class HydraulicNetwork:
                 f"{self.num_step}: {self.node_pressure[bad]} Pa."
             )
 
+    def _secant_specific_heat(
+        self, pressure, upstream_temperature, node_temperature, fallback
+    ) -> np.ndarray:
+        """Secant isobaric specific heat of inflow terms,
+        [h(p, T_up) - h(p, T_n)] / (T_up - T_n), at the given (frozen)
+        state; ``fallback`` where |T_up - T_n| is below
+        SECANT_MINIMUM_TEMPERATURE_DIFFERENCE."""
+        difference = upstream_temperature - node_temperature
+        usable = np.abs(difference) >= SECANT_MINIMUM_TEMPERATURE_DIFFERENCE
+        specific_heat = np.array(fallback, dtype=float, copy=True)
+        if np.any(usable):
+            count = int(usable.sum())
+            enthalpy = np.asarray(
+                self.fluid_properties.properties(
+                    _ENTHALPY_ALIAS,
+                    np.concatenate(
+                        (upstream_temperature[usable], node_temperature[usable])
+                    ),
+                    np.concatenate((pressure[usable], pressure[usable])),
+                )["total_enthalpy"]
+            )
+            specific_heat[usable] = (
+                enthalpy[:count] - enthalpy[count:]
+            ) / difference[usable]
+        return specific_heat
+
     def update_node_temperatures(self, time_step: float, port_inflows=None):
         """Advance the internal node temperatures by one backward Euler
         step of the node enthalpy balances (the network-side energy
@@ -769,10 +826,32 @@ class HydraulicNetwork:
         balance of a well-mixed node leaves only the inflows:
 
             (rho V cp)_n dT_n/dt = sum_inflows mdot_in * cp * (T_up - T_n)
+                                   + (V beta T)_n dp_n/dt
 
-        with cp * (T_up - T_n) as the Picard approximation of
-        h_in - h_node (branch cp frozen at the branch upstream state, node
-        heat capacity at the node state). Outflows carry the node
+        (rho dh = rho cp dT + (1 - beta T) dp at fixed volume V: the
+        V dp/dt of the energy balance leaves the pressure work
+        V beta T dp/dt, the compression heating of a rigid node). It is
+        an explicit source: dp/dt is the backward difference of the
+        pressure/flow solve just completed, beta and T are frozen at the
+        old state; it vanishes for a zero-volume node. The cp of every
+        inflow term is the secant
+            cp_bar = [h(p_n, T_up) - h(p_n, T_n)] / (T_up - T_n)
+        frozen at the old state (old node pressure and temperature, old
+        upstream temperature; the given port/source temperature for port
+        and external inflows), so that cp_bar * (T_up - T_n) is the
+        enthalpy difference h_in - h_node itself at the frozen state and
+        not its tangent approximation; the balance stays linear in T.
+        For |T_up - T_n| below SECANT_MINIMUM_TEMPERATURE_DIFFERENCE the
+        secant falls back to the node cp. A branch (pipe, valve, relief
+        valve) is isenthalpic, so its inflow arrives with h(p_up, T_up)
+        and not with h(p_n, T_up): the pressure part
+            mdot_in * [h(p_up, T_up) - h(p_n, T_up)]
+        is added as an explicit source at the old state (equivalently the
+        branch delivers the temperature T_arr with
+        h(p_n, T_arr) = h(p_up, T_up)). Pump branches are excluded -- they
+        are not isenthalpic and keep delivering T_up at the node pressure
+        -- and ports have no such term because the channel end is at the
+        node pressure. Outflows carry the node
         temperature and cancel; an external mass source is thermally
         neutral (entering at the node temperature) unless an inflow
         temperature is declared in external_source_temperatures, in which
@@ -792,9 +871,12 @@ class HydraulicNetwork:
         the just-computed flows, coefficients frozen at the old state), so
         it is enforced fully implicitly regardless of the pressure/flow
         method -- like the coupled node rows of assemble_transient. The
-        resulting temperature rate is stored and feeds the
-        V rho beta dT/dt expansion source of the next step's mass
-        balances."""
+        advective part of the resulting temperature rate (the rate minus
+        its pressure-work share beta T / (rho cp) * dp/dt, i.e. exactly
+        the realized H_adv / (rho V cp) of this step, port and external
+        inflows included) is stored and feeds the explicit expansion
+        source of the next step's mass balances; the pressure-work share
+        is already in the isentropic node compliance."""
         number_of_internal = self.internal_node_indices.size
         if number_of_internal == 0:
             return
@@ -810,7 +892,30 @@ class HydraulicNetwork:
         )[self.internal_node_indices] / time_step
         matrix = np.diag(heat_capacity_rate)
         known_term = heat_capacity_rate * old_temperature
+        # Pressure work V beta T dp/dt (explicit: old-state beta and T,
+        # pressure rate of the step just completed, from the two stored
+        # solution levels -- no extra state for checkpoint/restart).
+        pressure_rate = (
+            self._solution_history[:number_of_internal, 0]
+            - self._solution_history[:number_of_internal, 1]
+        ) / time_step
+        known_term += (
+            self.node_volume
+            * self.node_expansion_coefficient
+        )[self.internal_node_indices] * old_temperature * pressure_rate
 
+        # Inflow terms (local node, mass flow, old/given upstream
+        # temperature, local index of an internal upstream node or None).
+        inflow_terms = []
+        # Old-state pressure of every node (reservoirs: imposed value).
+        old_pressure = self.node_pressure.copy()
+        old_pressure[self.internal_node_indices] = self._solution_history[
+            :number_of_internal, 1
+        ]
+        # Throttling branches (local node, mass flow, upstream pressure and
+        # temperature) for the explicit pressure part of the enthalpy
+        # difference.
+        throttling_terms = []
         for b in range(len(self.branch_inputs)):
             flow = self.branch_mass_flow[b]
             if flow >= 0.0:
@@ -820,26 +925,21 @@ class HydraulicNetwork:
             local = local_of.get(downstream)
             if local is None:
                 continue
-            advective = abs(flow) * self.branch_isobaric_specific_heat[b]
-            matrix[local, local] += advective
-            upstream_local = local_of.get(upstream)
-            if upstream_local is None:
-                known_term[local] += (
-                    advective * self.node_temperature[upstream]
+            inflow_terms.append(
+                (local, abs(flow), self.node_temperature[upstream],
+                 local_of.get(upstream))
+            )
+            if self.branch_inputs[b].kind is not NetworkBranchKind.PUMP:
+                throttling_terms.append(
+                    (local, abs(flow), old_pressure[upstream],
+                     self.node_temperature[upstream])
                 )
-            else:
-                matrix[local, upstream_local] -= advective
         for identifier, inflows in (port_inflows or {}).items():
-            node_index = self.node_index[identifier]
-            local = local_of[node_index]
-            specific_heat = self.node_isobaric_specific_heat[node_index]
+            local = local_of[self.node_index[identifier]]
             for mass_flow, temperature in inflows:
                 if mass_flow <= 0.0:
                     continue
-                matrix[local, local] += mass_flow * specific_heat
-                known_term[local] += (
-                    mass_flow * specific_heat * temperature
-                )
+                inflow_terms.append((local, mass_flow, temperature, None))
         for identifier, temperature in self.external_source_temperatures.items():
             mass_flow = self.external_mass_sources.get(identifier, 0.0)
             if mass_flow <= 0.0:
@@ -847,11 +947,55 @@ class HydraulicNetwork:
             local = local_of.get(self.node_index[identifier])
             if local is None:
                 continue
-            specific_heat = self.node_isobaric_specific_heat[
-                self.node_index[identifier]
-            ]
-            matrix[local, local] += mass_flow * specific_heat
-            known_term[local] += mass_flow * specific_heat * temperature
+            inflow_terms.append((local, mass_flow, temperature, None))
+
+        if inflow_terms:
+            locals_ = np.array([term[0] for term in inflow_terms])
+            specific_heat = self._secant_specific_heat(
+                old_pressure[self.internal_node_indices][locals_],
+                np.array([term[2] for term in inflow_terms], dtype=float),
+                old_temperature[locals_],
+                self.node_isobaric_specific_heat[
+                    self.internal_node_indices
+                ][locals_],
+            )
+            for (local, mass_flow, temperature, upstream_local), cp_bar in zip(
+                inflow_terms, specific_heat
+            ):
+                advective = mass_flow * cp_bar
+                matrix[local, local] += advective
+                if upstream_local is None:
+                    known_term[local] += advective * temperature
+                else:
+                    matrix[local, upstream_local] -= advective
+        if throttling_terms:
+            # Pressure part of h_up - h_n of the isenthalpic branches,
+            # mdot * [h(p_up, T_up) - h(p_n, T_up)], all at the old state:
+            # an explicit source (zero for an ideal gas, the Joule-Thomson
+            # effect of the pressure drop otherwise).
+            locals_ = np.array([term[0] for term in throttling_terms])
+            count = locals_.size
+            upstream_temperature = np.array(
+                [term[3] for term in throttling_terms], dtype=float
+            )
+            enthalpy = np.asarray(
+                self.fluid_properties.properties(
+                    _ENTHALPY_ALIAS,
+                    np.concatenate((upstream_temperature, upstream_temperature)),
+                    np.concatenate(
+                        (
+                            np.array([term[2] for term in throttling_terms]),
+                            old_pressure[self.internal_node_indices][locals_],
+                        )
+                    ),
+                )["total_enthalpy"]
+            )
+            np.add.at(
+                known_term,
+                locals_,
+                np.array([term[1] for term in throttling_terms])
+                * (enthalpy[:count] - enthalpy[count:]),
+            )
         # Every off-diagonal entry comes with a matching diagonal one, so a
         # zero diagonal means an empty balance (no storage, no inflow):
         # hold the temperature.
@@ -872,10 +1016,25 @@ class HydraulicNetwork:
                 f"{self.node_inputs[bad].identifier!r} after step "
                 f"{self.num_step}: {new_temperature.min()} K."
             )
-        self.node_temperature_rate[:] = 0.0
-        self.node_temperature_rate[self.internal_node_indices] = (
-            new_temperature - old_temperature
-        ) / time_step
+        # Realized advective heating of this step as a temperature rate:
+        # the node row reads rho V cp (T_new - T_old) / dt
+        # = H_adv + V beta T_old dp/dt, so subtracting the pressure-work
+        # share leaves H_adv / (rho V cp). Zero-volume nodes have no
+        # storage and no expansion source.
+        has_volume = self.node_volume[self.internal_node_indices] > 0.0
+        pressure_work_rate = (
+            self.node_expansion_coefficient
+            / (self.node_density * self.node_isobaric_specific_heat)
+        )[self.internal_node_indices] * old_temperature * pressure_rate
+        self.node_advective_temperature_rate[:] = 0.0
+        self.node_advective_temperature_rate[self.internal_node_indices] = (
+            np.where(
+                has_volume,
+                (new_temperature - old_temperature) / time_step
+                - pressure_work_rate,
+                0.0,
+            )
+        )
         self.node_temperature[self.internal_node_indices] = new_temperature
 
     def initialize_branch_flows_from_pressures(
@@ -900,7 +1059,7 @@ class HydraulicNetwork:
         driving pressure difference (e.g. an ideal pump exactly matched by
         its node pressures) keep their declared initial flow; the first
         transient step determines the flow through the node balances."""
-        self.node_temperature_rate[:] = 0.0
+        self.node_advective_temperature_rate[:] = 0.0
         for b in range(len(self.branch_inputs)):
             if self.branch_mass_flow[b] == 0.0:
                 self.branch_mass_flow[b] = STEADY_STATE_FLOW_SEED
@@ -953,7 +1112,7 @@ class HydraulicNetwork:
 
         Returns the converged solution vector and resets the time
         integration history to the steady state."""
-        self.node_temperature_rate[:] = 0.0
+        self.node_advective_temperature_rate[:] = 0.0
         for b in range(len(self.branch_inputs)):
             if self.branch_mass_flow[b] == 0.0:
                 self.branch_mass_flow[b] = STEADY_STATE_FLOW_SEED

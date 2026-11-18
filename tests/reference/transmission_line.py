@@ -21,11 +21,18 @@ tangent's Re-dependence of f (for f = a/Re + b the Darcy term contributes
 once, not twice) and the 1/A.
 
 Terminations (volume nodes): C dP/dt = (P_res(t) - P)/R_far - sum_k dmdot_k(0)
-(supply) and C dP/dt = sum_k dmdot_k(L_k) - P/R_far (return), C = V rho kappa_T
-as the code's HydraulicNetwork defines it; C = 0 makes the node algebraic
+(supply) and C dP/dt = sum_k dmdot_k(L_k) - P/R_far (return), with C supplied
+by the caller as the code's HydraulicNetwork defines it (revised node model:
+isentropic compliance C = V rho kappa_s); C = 0 makes the node algebraic
 (P = P_res - R_far sum dmdot), as in the code. Optional node thermal model of
-the code (mixing enthalpy balance with the adiabatic port inflow temperature
-and the expansion source V rho beta dT/dt).
+the code: mixing enthalpy balance with the adiabatic port inflow temperature
+plus the pressure work, dT/dt = (dT/dt)_adv + [beta T / (rho cp)] dP/dt, and
+the expansion source V rho beta (dT/dt)_adv of the node mass balance (only the
+advective part; the pressure-work part is in the isentropic compliance). The
+supply node receives the flow of the far valve at the isenthalpic arrival
+temperature, h(P, T_in) = h(P_res, T_res), linearised as
+dT_in = [h_p(res) dP_res - h_p(node) dP] / cp(node), h_p = (1 - beta T)/rho
+(the caller passes the two gains; both zero recovers an isothermal inflow).
 
 Numerics: interior points advanced with 4th-order central finite differences
 (biased 4th-order stencils next to the ends) and classical RK4 at CFL 0.1;
@@ -76,7 +83,13 @@ class NodeTermination:
     density: float = 0.0
     expansion_coefficient: float = 0.0
     inflow_rate: float = 0.0  # kg/s steady inflow through the node
-    inflow_temperature_gain: float = 0.0  # dT_in / dp_port  [K/Pa], adiabatic
+    inflow_temperature_gain: float = 0.0  # dT_in / dP_node  [K/Pa]
+    # Supply node only: dT_in / dP_res [K/Pa] of the isenthalpic far valve
+    # (enthalpy inflow of the revised node model); 0 -> isothermal inflow.
+    reservoir_temperature_gain: float = 0.0
+    # Pressure work of the rigid node, beta T / (rho cp) [K/Pa]: share of
+    # dT/dt driven by dP/dt (0 -> advective enthalpy balance only).
+    pressure_work_gain: float = 0.0
 
 
 @dataclass
@@ -195,7 +208,9 @@ class _System:
         source_s = source_r = 0.0
         supply, return_node = self.supply, self.return_node
         if supply.thermal and supply.volume > 0.0:
-            dT_s = -supply.inflow_rate / (supply.density * supply.volume) * T_s
+            dT_in = (supply.inflow_temperature_gain * P_s
+                     + supply.reservoir_temperature_gain * supply.reservoir(t))
+            dT_s = supply.inflow_rate / (supply.density * supply.volume) * (dT_in - T_s)
             source_s = supply.volume * supply.density * supply.expansion_coefficient * dT_s
         if return_node.thermal and return_node.volume > 0.0:
             dT_in = return_node.inflow_temperature_gain * P_r
@@ -207,6 +222,10 @@ class _System:
         dP_r = 0.0
         if return_node.capacitance > 0.0:
             dP_r = (inflow_return - P_r / return_node.far_resistance + source_r) / return_node.capacitance
+        # dT_s, dT_r so far are the advective rates (they alone feed the
+        # expansion sources); the node temperatures also follow the pressure.
+        dT_s += supply.pressure_work_gain * dP_s
+        dT_r += return_node.pressure_work_gain * dP_r
         return d_dv, d_dp, np.array([dP_s, dP_r, dT_s, dT_r])
 
 
