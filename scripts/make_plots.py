@@ -103,7 +103,7 @@ class Figures:
         self.figures = figures
         figures.mkdir(parents=True, exist_ok=True)
         self.metrics = {tier: self._load_json(results / tier / "metrics.json")
-                        for tier in ("tier1", "tier2", "tier3a", "tier3b", "tier4", "tier5")}
+                        for tier in ("tier1", "tier2", "tier3a", "tier3b", "tier4", "tier5", "tier6")}
         self.point = self._load_json(results / "operating_point.json")
 
     @staticmethod
@@ -614,7 +614,23 @@ class Figures:
                           "T": "Temperature $T$", "v": "Velocity $v$"}
 
     MMS_TIER_LABEL = {"tier4": "Tier 4 (mass flow prescribed, velocity derived)",
-                      "tier5": "Tier 5 (velocity prescribed, mass flow derived)"}
+                      "tier5": "Tier 5 (velocity prescribed, mass flow derived)",
+                      "tier6": "Tier 6 (backflow: mass flow oscillating around zero, velocity derived)"}
+    # Tier 6: the flow variables change sign, their error is normalised by the
+    # nodal maximum of the analytical field (see metrics.tier4_metrics).
+    BACKFLOW_NOTE = (" Backflow solution mdot_M = mdot_0 cos(2 pi (x/L - t/tau)): half of the channel "
+                     "flows backwards at every instant and the flow through both ends reverses at "
+                     "t = tau/4 and 3 tau/4. Because mass flow and velocity change sign, their error is "
+                     "|analytical - computed| / max over the nodes |analytical| (the pointwise relative "
+                     "error diverges at the zero crossings); pressure and temperature keep the pointwise "
+                     "relative error. Expected: the same first order as Tier 4, no loss of order and no "
+                     "error burst when the zero crossings pass or the end flows reverse (the inflow "
+                     "temperature condition then switches ends).")
+
+    def _error_label(self, tier, key, at_final_time):
+        normalised = key in (self.metrics[tier].get("amplitude_normalised_fields") or ())
+        label = "Error / amplitude" if normalised else "Relative error"
+        return label + (r" at $t = \tau$ (-)" if at_final_time else " (-)")
 
     def _tier4_convergence_panels(self, fields, rows, columns, figsize, tier="tier4"):
         """Convergence panels (one per field) of the manufactured-solution
@@ -639,7 +655,7 @@ class Figures:
             convergence_triangle(axis, mesh_sizes.max(), anchor[key] / 2.2, order=1)
             axis.set_title(self.TIER4_PANEL_TITLES[key], fontsize=10)
             axis.set_xlabel(r"$\Delta x$ (m)")
-            axis.set_ylabel(r"Relative error at $t = \tau$ (-)")
+            axis.set_ylabel(self._error_label(tier, key, True))
             # One labelled tick per level; the automatic minor labels overlap.
             axis.set_xticks(mesh_sizes)
             axis.set_xticklabels([f"{d:g}" for d in mesh_sizes])
@@ -661,21 +677,23 @@ class Figures:
                   "proportional to dx), both formulations; first-order convergence triangle. Expected: "
                   "identical order in both formulations (first order: upwind diffusion and backward-Euler "
                   "start). A lower order in the mass-flow formulation points at the inherited "
-                  "stabilisation coefficients.")
+                  "stabilisation coefficients."
+                  + (self.BACKFLOW_NOTE if tier == "tier6" else ""))
 
     def _mms_convergence_with_velocity(self, tier, name):
         m = self.metrics[tier]
         if not m or not m.get("convergence") or "v" not in next(iter(m["convergence"].values())):
             return
         figure = self._tier4_convergence_panels(("mdot", "v", "p", "T"), 2, 2, (8, 5), tier=tier)
-        derived = ("velocity v_M = mdot_M / (rho(p_M, T_M) A)" if tier == "tier4"
+        derived = ("velocity v_M = mdot_M / (rho(p_M, T_M) A)" if tier in ("tier4", "tier6")
                    else "mass flow mdot_M = rho(p_M, T_M) A v_M")
         self.save(figure, name,
                   f"{self.MMS_TIER_LABEL[tier]}. As the three-panel figure, with the velocity as fourth "
                   f"panel; the derived manufactured field is the {derived}. In the velocity formulation v "
                   "is the primary unknown and mdot = rho A v the derived one; in the mass-flow formulation "
                   "the reverse. Expected: each formulation has the smaller error in its own primary flow "
-                  "variable; the derived one adds the density error (from p and T).")
+                  "variable; the derived one adds the density error (from p and T)."
+                  + (self.BACKFLOW_NOTE if tier == "tier6" else ""))
 
     def f13_tier4_convergence(self):
         self._mms_convergence("tier4", "F13_tier4_mms_convergence")
@@ -694,6 +712,15 @@ class Figures:
 
     def f15c_tier5_error_history(self):
         self._mms_error_history("tier5", "F15c_tier5_error_history")
+
+    def f16_tier6_convergence(self):
+        self._mms_convergence("tier6", "F16_tier6_backflow_mms_convergence")
+
+    def f16b_tier6_convergence_with_velocity(self):
+        self._mms_convergence_with_velocity("tier6", "F16b_tier6_backflow_mms_convergence_with_velocity")
+
+    def f16c_tier6_error_history(self):
+        self._mms_error_history("tier6", "F16c_tier6_backflow_error_history")
 
     LEVEL_LINESTYLE = {"h": "-", "h2": "--", "h4": "-.", "h8": ":"}
     LEVEL_LABEL = {"h": "$h$", "h2": "$h/2$", "h4": "$h/4$", "h8": "$h/8$"}
@@ -723,7 +750,7 @@ class Figures:
         for axis, key in zip(axes, fields):
             axis.set_title(self.TIER4_PANEL_TITLES[key], fontsize=10)
             axis.set_xlabel(r"$t/\tau$ (-)")
-            axis.set_ylabel("Relative error (-)")
+            axis.set_ylabel(self._error_label(tier, key, False))
             axis.set_xlim(0, 1)
             axis.grid(True, which="major", linewidth=0.6, alpha=0.6)
             axis.grid(True, which="minor", linewidth=0.4, alpha=0.3)
@@ -741,7 +768,8 @@ class Figures:
                   "initial state). Expected: growth over the first fraction of the period, then a bounded, "
                   "level-dependent history that halves from level to level (first order); a curve that "
                   "grows without bound indicates an instability or a resonance of the source with the "
-                  "discretisation.")
+                  "discretisation."
+                  + (self.BACKFLOW_NOTE if tier == "tier6" else ""))
 
     def f14_picard_and_wall_time(self):
         runs = self.runs("tier3b")
@@ -784,7 +812,9 @@ class Figures:
                        self.f11_mass_balance, self.f12_cumulative_defect, self.f13_tier4_convergence,
                        self.f13b_tier4_convergence_with_velocity, self.f13c_tier4_error_history,
                        self.f14_picard_and_wall_time, self.f15_tier5_convergence,
-                       self.f15b_tier5_convergence_with_velocity, self.f15c_tier5_error_history):
+                       self.f15b_tier5_convergence_with_velocity, self.f15c_tier5_error_history,
+                       self.f16_tier6_convergence, self.f16b_tier6_convergence_with_velocity,
+                       self.f16c_tier6_error_history):
             try:
                 method()
             except Exception as error:  # noqa: BLE001

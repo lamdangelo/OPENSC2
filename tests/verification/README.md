@@ -165,7 +165,11 @@ manufactured-solution residual), each with solver-free unit tests
 Tiers: 1 steady flow split, 2 low-Mach acoustic step, 3a symmetric heating
 (midpoint flow must vanish), 3b asymmetric heating with Richardson
 extrapolation, 4 manufactured solution (through the opt-in
-`Conductor.fluid_source_callback` hook). Mass-balance diagnostics (port
+`Conductor.fluid_source_callback` hook), 5 the same with the velocity
+prescribed, 6 manufactured solution with backflow (mass flow
+`mdot_0 cos(2 pi (x/L - t/tau))` oscillating around zero: flow reversal inside
+the channel and through both ends, time-dependent inlet mass flow; flow errors
+normalised by the amplitude). Mass-balance diagnostics (port
 residual with the mass flow exactly as passed to the network, interior
 inventory defect) are recorded every step.
 

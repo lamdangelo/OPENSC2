@@ -23,6 +23,10 @@ Mass-flow formulation rows (kg/s^2, Pa/s, K/s):
     R_p = p_t + (c^2/A) mdot_x - (gamma - 1) v p_x + rho beta c^2 v T_x - F phi v mdot / A
     R_T = T_t + (phi T/(rho A)) mdot_x - phi T kappa_T v p_x + gamma v T_x - F v mdot/(rho A c_v)
 with F = 2 f(Re) |v| / D_h, gamma = c_p/c_v, phi = beta/(rho kappa_T c_v).
+
+Variants: ``VelocityManufacturedSolution`` (Tier 5, velocity prescribed) and
+``BackflowManufacturedSolution`` (Tier 6, mass flow oscillating around zero:
+flow reversal inside the channel and through both ends).
 """
 
 from __future__ import annotations
@@ -95,6 +99,33 @@ class VelocityManufacturedSolution(ManufacturedSolution):
         return density * self.area * self.velocity(x, t)
 
 
+@dataclass
+class BackflowManufacturedSolution(ManufacturedSolution):
+    """Tier-6 variant with flow reversal: the mass flow is a travelling wave
+    oscillating around zero,
+
+        mdot_M(x,t) = mdot_0 cos(2 pi (x/L - t/tau)),
+
+    so that at every instant half of the channel flows backwards and the
+    flow through BOTH ends reverses during the period (inflow at x = 0 and
+    outflow at x = L for |t/tau - k| < 1/4, the opposite in between). The
+    zero crossings travel through the channel at L/tau; the flow never
+    vanishes everywhere at once. p_M and T_M are those of Tier 4, so the
+    outlet pressure and the temperature at both ends stay constant in time
+    (T_M = T_0 at x = 0 and x = L: the inflow temperature is T_0 whichever
+    end is the inflow end). The inlet mass flow mdot_M(0,t) = mdot_0
+    cos(2 pi t/tau) is time dependent."""
+
+    def mass_flow(self, x, t):
+        return self.mass_flow_0 * np.cos(2 * np.pi * (x / self.length - t / self.period))
+
+    def inlet_mass_flow(self, t):
+        return float(self.mass_flow(0.0, t))
+
+
+_STAGNANT_REYNOLDS = 1.0e-9
+
+
 def _properties_vector(properties, temperature, pressure) -> dict:
     """Vectorised property evaluation through the scalar/array callable."""
     temperature = np.atleast_1d(np.asarray(temperature, dtype=float))
@@ -143,7 +174,20 @@ def residual(solution: ManufacturedSolution, x, t, formulation: str, properties,
     phi = beta / (rho * kappa * cv)
     gamma = cp / cv
     reynolds = np.abs(v) * rho * hydraulic_diameter / mu
-    F = 2.0 * np.asarray(friction_factor(reynolds), dtype=float) * np.abs(v) / hydraulic_diameter
+    stagnant = reynolds == 0.0
+    if np.any(stagnant):
+        # f(Re) diverges at Re = 0 while F = 2 f |v| / D_h stays finite
+        # (laminar limit): evaluate F = 2 f(Re) Re mu / (rho D_h^2) at a tiny
+        # Reynolds number there (flow-reversal points of Tier 6).
+        tiny = np.where(stagnant, _STAGNANT_REYNOLDS, reynolds)
+        F = np.where(
+            stagnant,
+            2.0 * np.asarray(friction_factor(tiny), dtype=float) * tiny * mu
+            / (rho * hydraulic_diameter ** 2),
+            2.0 * np.asarray(friction_factor(tiny), dtype=float) * np.abs(v) / hydraulic_diameter,
+        )
+    else:
+        F = 2.0 * np.asarray(friction_factor(reynolds), dtype=float) * np.abs(v) / hydraulic_diameter
 
     if formulation == "velocity":
         return {

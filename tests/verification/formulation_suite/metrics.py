@@ -97,6 +97,22 @@ def linf_relative(computed, analytical):
     return float(pointwise_relative_error(computed, analytical).max())
 
 
+def amplitude_relative_error(computed, analytical):
+    """|analytical - computed| / max_nodes |analytical| at every node: the
+    error measure of a field that changes sign (Tier-6 flow variables),
+    where the pointwise relative error diverges at the zero crossings."""
+    computed, analytical = np.asarray(computed, dtype=float), np.asarray(analytical, dtype=float)
+    return np.abs(analytical - computed) / np.abs(analytical).max()
+
+
+def l2_amplitude_relative(computed, analytical):
+    return float(np.sqrt(np.mean(amplitude_relative_error(computed, analytical) ** 2)))
+
+
+def linf_amplitude_relative(computed, analytical):
+    return float(amplitude_relative_error(computed, analytical).max())
+
+
 def fitted_order(steps, errors) -> float:
     steps, errors = np.asarray(steps, float), np.asarray(errors, float)
     mask = errors > 0
@@ -188,10 +204,37 @@ def tier2_reference(results_root: Path, manifest: dict, points_per_metre: int = 
     friction = point.friction
     duration = manifest["duration"]
     snapshot_times = manifest["snapshot_times"]
-    node_props = geometry.helium_properties(geometry.TEMPERATURE, reference.pressure_supply_volume)
-    node_props_r = geometry.helium_properties(geometry.TEMPERATURE, reference.pressure_return_volume)
-    capacitance_s = geometry.VOLUME * node_props["density"] * node_props["isothermal_compressibility"]
-    capacitance_r = geometry.VOLUME * node_props_r["density"] * node_props_r["isothermal_compressibility"]
+    # Base state: the steady state of the model as built (throttled supply).
+    temperature_s = point.supply_volume_temperature
+    temperature_r = point.return_volume_temperature
+    node_props = geometry.helium_properties(temperature_s, reference.pressure_supply_volume)
+    node_props_r = geometry.helium_properties(temperature_r, reference.pressure_return_volume)
+    reservoir_props = geometry.helium_properties(geometry.TEMPERATURE, point.supply_reservoir)
+
+    # Isenthalpic far valve of the supply node: (dh/dp)_T = (1 - beta T)/rho
+    # at the reservoir and at the node, over the node cp.
+    def enthalpy_pressure_slope(props, temperature):
+        return (1.0 - props["isobaric_expansion_coefficient"] * temperature) / props["density"]
+
+    reservoir_temperature_gain = (enthalpy_pressure_slope(reservoir_props, geometry.TEMPERATURE)
+                                  / node_props["isobaric_specific_heat"])
+    supply_inflow_temperature_gain = (-enthalpy_pressure_slope(node_props, temperature_s)
+                                      / node_props["isobaric_specific_heat"])
+
+    # Revised node model of the code: isentropic compliance
+    # C = V rho kappa_s, kappa_s = kappa_T - beta^2 T / (rho cp), and the
+    # pressure work beta T / (rho cp) * dp/dt in the node temperature.
+    def pressure_work_gain(props, temperature):
+        return props["isobaric_expansion_coefficient"] * temperature / (
+            props["density"] * props["isobaric_specific_heat"])
+
+    def node_capacitance(props, temperature):
+        kappa_s = (props["isothermal_compressibility"]
+                   - props["isobaric_expansion_coefficient"] * pressure_work_gain(props, temperature))
+        return geometry.VOLUME * props["density"] * kappa_s
+
+    capacitance_s = node_capacitance(node_props, temperature_s)
+    capacitance_r = node_capacitance(node_props_r, temperature_r)
 
     def build_lines(density_of_points):
         lines = []
@@ -225,18 +268,22 @@ def tier2_reference(results_root: Path, manifest: dict, points_per_metre: int = 
 
     def terminations():
         total = reference.total_mass_flow
-        gain = node_props_r["isobaric_expansion_coefficient"] * geometry.TEMPERATURE / (
+        gain = node_props_r["isobaric_expansion_coefficient"] * temperature_r / (
             node_props_r["density"] * node_props_r["isothermal_compressibility"]
-            * node_props_r["isochoric_specific_heat"]) / (node_props_r["density"] * node_props_r["speed_of_sound"] ** 2) * geometry.TEMPERATURE
+            * node_props_r["isochoric_specific_heat"]) / (node_props_r["density"] * node_props_r["speed_of_sound"] ** 2) * temperature_r
         supply = NodeTermination(capacitance_s, point.far_resistance,
                                  reservoir=smooth_step(manifest["step_amplitude"], manifest["step_ramp"]),
                                  thermal=True, volume=geometry.VOLUME, density=node_props["density"],
                                  expansion_coefficient=node_props["isobaric_expansion_coefficient"],
-                                 inflow_rate=total, inflow_temperature_gain=0.0)
+                                 inflow_rate=total,
+                                 inflow_temperature_gain=supply_inflow_temperature_gain,
+                                 reservoir_temperature_gain=reservoir_temperature_gain,
+                                 pressure_work_gain=pressure_work_gain(node_props, temperature_s))
         return_node = NodeTermination(capacitance_r, point.far_resistance, thermal=True,
                                       volume=geometry.VOLUME, density=node_props_r["density"],
                                       expansion_coefficient=node_props_r["isobaric_expansion_coefficient"],
-                                      inflow_rate=total, inflow_temperature_gain=gain)
+                                      inflow_rate=total, inflow_temperature_gain=gain,
+                                      pressure_work_gain=pressure_work_gain(node_props_r, temperature_r))
         return supply, return_node
 
     previous = None
@@ -614,11 +661,17 @@ def tier3b_metrics(runs: list) -> dict:
 
 def tier4_metrics(runs: list, tier: str = "tier4") -> dict:
     """Manufactured-solution errors; ``tier`` selects the solution (Tier 4:
-    mass flow prescribed, Tier 5: velocity prescribed)."""
-    from formulation_suite.tiers import manufactured_solution, manufactured_solution_velocity
-    solution = manufactured_solution() if tier == "tier4" else manufactured_solution_velocity()
+    mass flow prescribed, Tier 5: velocity prescribed, Tier 6: mass flow
+    oscillating around zero). In Tier 6 the flow variables change sign, so
+    their error is normalised by the nodal maximum of the analytical field
+    instead of pointwise (pressure and temperature stay pointwise)."""
+    from formulation_suite.tiers import PRESCRIBED_FLOW_VARIABLE, manufactured_solution_of
+    solution = manufactured_solution_of(tier)
+    backflow = tier == "tier6"
+    amplitude_normalised = ("mdot", "v") if backflow else ()
     out = {"runs": {}, "convergence": {},
-           "prescribed_flow_variable": "mass_flow" if tier == "tier4" else "velocity"}
+           "prescribed_flow_variable": PRESCRIBED_FLOW_VARIABLE[tier],
+           "backflow": backflow, "amplitude_normalised_fields": list(amplitude_normalised)}
     channel = "CHAN1_C1"
     area = geometry.channel_inputs(geometry.load_template()).cross_section
 
@@ -638,8 +691,12 @@ def tier4_metrics(runs: list, tier: str = "tier4") -> dict:
             entry = {}
             for name, analytical in exact.items():
                 computed = run.snapshots[f"{name}_{channel}"][i]
-                entry[f"L2_{name}"] = l2_relative(computed, analytical)
-                entry[f"Linf_{name}"] = linf_relative(computed, analytical)
+                if name in amplitude_normalised:
+                    entry[f"L2_{name}"] = l2_amplitude_relative(computed, analytical)
+                    entry[f"Linf_{name}"] = linf_amplitude_relative(computed, analytical)
+                else:
+                    entry[f"L2_{name}"] = l2_relative(computed, analytical)
+                    entry[f"Linf_{name}"] = linf_relative(computed, analytical)
             errors[f"{t:.3f}"] = entry
         out["runs"][run.name] = {"formulation": run.formulation, "level": run.level,
                                  "elements": run.manifest["elements"], "time_step": run.manifest["time_step"],
@@ -675,7 +732,7 @@ def evaluate_tier(tier: str, results_root: Path) -> dict:
         metrics = tier3a_metrics(runs)
     elif tier == "tier3b":
         metrics = tier3b_metrics(runs)
-    elif tier in ("tier4", "tier5"):
+    elif tier in ("tier4", "tier5", "tier6"):
         metrics = tier4_metrics(runs, tier=tier)
     else:
         raise ValueError(tier)

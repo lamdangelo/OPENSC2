@@ -121,3 +121,55 @@ def test_velocity_manufactured_solution_is_consistent():
     # The prescribed velocity has the sinusoidal shape (amplitude 0.2 at t = 0).
     assert np.isclose(solution.velocity(5.0, 0.0), 1.2 * solution.velocity_0)
     assert np.isclose(solution.velocity(15.0, 0.0), 0.8 * solution.velocity_0)
+
+
+def test_backflow_manufactured_solution_reverses_everywhere():
+    """Tier-6 variant: the mass flow oscillates around zero in space and in
+    time, both end flows reverse, and the other boundary values stay those
+    of the Tier-4 solution."""
+    from reference.mms_residual import BackflowManufacturedSolution
+
+    solution = BackflowManufacturedSolution(mass_flow_0=2.0e-3, pressure_0=5.0e5,
+                                            pressure_drop=5.0e4, length=20.0, period=0.5)
+    x = np.linspace(0.0, 20.0, 401)
+    times = np.linspace(0.0, 0.5, 51)
+    for t in times:
+        flow = solution.mass_flow(x, t)
+        assert flow.min() < -0.99 * solution.mass_flow_0 and flow.max() > 0.99 * solution.mass_flow_0
+        assert abs(flow[:-1].mean()) < 1e-12  # zero mean over the wavelength
+    # Inlet and outlet flows are mdot_0 cos(2 pi t/tau): they change sign.
+    assert np.allclose(solution.mass_flow(0.0, times), 2.0e-3 * np.cos(2 * np.pi * times / 0.5))
+    assert np.allclose(solution.mass_flow(20.0, times), solution.mass_flow(0.0, times))
+    assert np.isclose(solution.inlet_mass_flow(0.0), solution.mass_flow_0)
+    assert solution.inlet_mass_flow(0.25) < 0.0
+    assert np.allclose(solution.pressure(20.0, times), solution.pressure_0 - solution.pressure_drop)
+    assert np.allclose(solution.temperature(0.0, times), solution.temperature_0)
+    assert np.allclose(solution.temperature(20.0, times), solution.temperature_0)
+
+
+@pytest.mark.parametrize("formulation", ["velocity", "mass_flow"])
+def test_residual_is_finite_and_continuous_at_flow_reversal(formulation):
+    """f(Re) diverges at Re = 0 but F = 2 f |v| / D_h is finite: the residual
+    at an exact stagnation point equals its limit from both sides."""
+    from reference.mms_residual import BackflowManufacturedSolution
+
+    def laminar(reynolds):
+        return 16.0 / np.asarray(reynolds, dtype=float)
+
+    solution = BackflowManufacturedSolution(mass_flow_0=2.0e-3, pressure_0=5.0e5,
+                                            pressure_drop=5.0e4, length=20.0, period=0.5)
+
+    class Stagnant(BackflowManufacturedSolution):
+        def mass_flow(self, x, t):
+            # Exactly zero at (x, t) = (5, 0), where cos(pi/2) is 6e-17 in
+            # floating point; the finite-difference neighbours are untouched.
+            return np.where((np.asarray(x) == 5.0) & (t == 0.0), 0.0, super().mass_flow(x, t))
+
+    stagnant = Stagnant(**solution.__dict__)
+    assert stagnant.mass_flow(np.array([5.0]), 0.0)[0] == 0.0
+    at = residual(stagnant, np.array([5.0]), 0.0, formulation, constant_properties, laminar, AREA, DIAMETER)
+    near = residual(solution, np.array([5.0 - 1e-6, 5.0 + 1e-6]), 0.0, formulation,
+                    constant_properties, laminar, AREA, DIAMETER)
+    for key in at:
+        assert np.isfinite(at[key]).all()
+        assert np.isclose(at[key][0], near[key].mean(), rtol=1e-4, atol=1e-12)

@@ -87,8 +87,8 @@ def observed_deviations(metrics: dict) -> list:
             lines.append(f"* Tier 3b mass balance ({key}): fitted slope of max|r_port| vs dt = {fmt(mb['slope_r_port'], 2)}, "
                          f"of sum|d_int| vs dt = {fmt(mb['slope_sum_abs_d_int'], 2)} (expected: first order for the velocity "
                          "formulation's r_port, floored for the mass-flow one; same order for d_int). Note r_port also "
-                         "contains the node linearisation C = V rho kappa_T at the old state vs the exact M_i = V rho(p_i, T_i).")
-    for tier, label in (("tier4", "Tier 4"), ("tier5", "Tier 5")):
+                         "contains the node linearisation C = V rho kappa_s at the old state vs the exact M_i = V rho(p_i, T_i).")
+    for tier, label in (("tier4", "Tier 4"), ("tier5", "Tier 5"), ("tier6", "Tier 6 (backflow)")):
         t = metrics.get(tier)
         if t and t.get("convergence"):
             for formulation, conv in t["convergence"].items():
@@ -102,7 +102,7 @@ def write_summary(results_root: Path) -> Path:
     results_root = Path(results_root)
     point = load(results_root / "operating_point.json")
     metrics = {tier: load(results_root / tier / "metrics.json")
-               for tier in ("tier1", "tier2", "tier3a", "tier3b", "tier4", "tier5")}
+               for tier in ("tier1", "tier2", "tier3a", "tier3b", "tier4", "tier5", "tier6")}
     manifests = {}
     for tier in metrics:
         tier_root = results_root / tier
@@ -125,7 +125,10 @@ def write_summary(results_root: Path) -> Path:
         f"* Channel lengths 20 / 30 / 40 m; volumes 0.5 L; far-side linear valves R_far = "
         f"{point['far_resistance']:.4e} Pa/(kg/s) = 1.0 Z_line (Z_line = c/A = {point['impedance_Pa_s_per_kg']:.4e}); "
         f"reservoirs {point['supply_reservoir']:.1f} / {point['return_reservoir']:.1f} Pa so that the "
-        f"volumes sit at {point['pressure_supply_volume']:.1f} / {point['pressure_return_volume']:.1f} Pa.",
+        f"volumes of an isothermal supply sit at {point['pressure_supply_volume']:.1f} / {point['pressure_return_volume']:.1f} Pa. "
+        f"Steady state of the model as built (isenthalpic supply valve, the Tier-1 reference and Tier-2 base state): "
+        f"volumes at {point['steady_state']['pressure_supply_volume']:.1f} / {point['steady_state']['pressure_return_volume']:.1f} Pa, "
+        f"{point['steady_state']['temperature_supply_volume']:.4f} / {point['steady_state']['temperature_return_volume']:.4f} K.",
         f"* Property library: CoolProp {first.get('property_library', {}).get('CoolProp', '?')} "
         f"(git {first.get('property_library', {}).get('CoolProp_git', '?')}), tabulated property path "
         f"{first.get('property_library', {}).get('tabulated_properties', '?')}; code git hash "
@@ -234,13 +237,23 @@ def write_summary(results_root: Path) -> Path:
         lines.append("")
     # Tiers 4 and 5 (manufactured solutions)
     for tier, heading in (("tier4", "## Tier 4 - manufactured solution (mass flow prescribed, velocity derived)"),
-                          ("tier5", "## Tier 5 - manufactured solution (velocity prescribed, mass flow derived)")):
+                          ("tier5", "## Tier 5 - manufactured solution (velocity prescribed, mass flow derived)"),
+                          ("tier6", "## Tier 6 - manufactured solution with backflow (mass flow oscillating around zero)")):
         t = metrics.get(tier)
         if not t:
             continue
-        lines += [heading, "",
-                  "Error measure: pointwise relative error |analytical - computed| / |analytical| at every node, "
-                  "then the L2 (root-mean-square) norm over the nodes, at t = tau.", "",
+        lines += [heading, ""]
+        if t.get("backflow"):
+            lines += ["mdot_M = mdot_0 cos(2 pi (x/L - t/tau)), p_M and T_M as in Tier 4: half of the channel flows "
+                      "backwards at every instant and the flow through both ends reverses at t = tau/4 and 3 tau/4. "
+                      "Boundary conditions: time-dependent inlet mass flow mdot_M(0, t), constant outlet pressure, "
+                      "constant temperature T_0 at whichever end is the inflow end.", "",
+                      "Error measure for mdot and v (they change sign): |analytical - computed| / max over the nodes "
+                      "|analytical|; for p and T the pointwise relative error as in Tier 4.", ""]
+        lines += ["Error measure: pointwise relative error |analytical - computed| / |analytical| at every node, "
+                  "then the L2 (root-mean-square) norm over the nodes, at t = tau."
+                  if not t.get("backflow") else
+                  "Norm: L2 (root-mean-square) over the nodes, at t = tau.", "",
                   "| formulation | variable | dx | L2 of relative error | order |", "|---|---|---|---|---|"]
         for formulation, conv in t["convergence"].items():
             for name, v in conv.items():
@@ -255,8 +268,9 @@ def write_summary(results_root: Path) -> Path:
     lines += ["", "## Deviations from expectation", "",
               "Pre-known (design):",
               "* No Picard sub-iteration exists in the solver; the iterated mode of the run matrix is not executed.",
-              "* The node capacitance of the code is C = V rho kappa_T (isothermal, node state), not V/c^2; the "
-              "transmission-line reference uses the code's definition.",
+              "* The node model is the revised one: isentropic compliance C = V rho kappa_s (node state) and "
+              "pressure work V beta T dp/dt in the node energy balance; the transmission-line reference uses the "
+              "same node model.",
               "* R_far = 1.0 Z_line instead of the planned 10 Z_line (the latter would leave 665 Pa of the 0.5 bar "
               "drop to the channels and Mach 1.5e-4); reservoir pressures offset by R_far Q.",
               "* A node at L_2/2 requires an EVEN element count (the task says odd).",

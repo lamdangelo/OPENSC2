@@ -91,6 +91,7 @@ class SuiteRecorder:
     def __init__(self, *, settle_schedule=(), tier_time_step: float, tier_duration: float,
                  snapshot_times=(), reservoir_schedule=None, heat_pulse=None,
                  heated_conductor: str | None = None, fluid_source=None, initial_state=None,
+                 inlet_mass_flow_schedule=None,
                  steady_tolerance: float | None = None, store_full_mass_flow: bool = False,
                  settle_record_stride: int = 1):
         """settle_schedule: sequence of (time_step, duration) stages run with
@@ -107,6 +108,7 @@ class SuiteRecorder:
         self.heated_conductor = heated_conductor
         self.fluid_source = fluid_source
         self.initial_state = initial_state
+        self.inlet_mass_flow_schedule = inlet_mass_flow_schedule
         self.steady_tolerance = steady_tolerance
         self.store_full_mass_flow = store_full_mass_flow
         self.settle_record_stride = settle_record_stride
@@ -159,6 +161,18 @@ class SuiteRecorder:
             self._activate(simulation, 0.0)
         self.started = True
 
+    def _apply_inlet_mass_flow_schedule(self, simulation, t):
+        """Time-dependent inlet mass flow (Tier 6): value at t_{n+1} of the
+        upcoming step, written to the channel operations the boundary
+        condition is re-read from at every assembly."""
+        if not self.active or self.inlet_mass_flow_schedule is None:
+            return
+        t_next = t + float(simulation.transient_input["STPMIN"]) - self.time_origin
+        value = float(self.inlet_mass_flow_schedule(t_next))
+        for conductor in simulation.list_of_Conductors:
+            for f_comp in conductor.inventory.fluids.collection:
+                f_comp.coolant.operations.inlet_mass_rate = value
+
     @staticmethod
     def _set_time_step(simulation, time_step):
         simulation.transient_input["STPMIN"] = float(time_step)
@@ -185,6 +199,7 @@ class SuiteRecorder:
         t = float(simulation.simulation_time[-1])
         if not self.started:
             self._setup(simulation)
+            self._apply_inlet_mass_flow_schedule(simulation, t)
             self._record(simulation, t, first=True)
             return False
         if not self.active and t >= self.settle_time - 1e-9:
@@ -204,6 +219,7 @@ class SuiteRecorder:
                 SUPPLY_RESERVOIR,
                 pressure=self.supply_pressure_0 + float(self.reservoir_schedule(t_next - self.time_origin)),
             )
+        self._apply_inlet_mass_flow_schedule(simulation, t)
         # Steady-state stop (Tier 1): measured at the tier time step.
         if self.steady_tolerance is not None and self.active and self.tier_steps >= 3:
             if self.steady_change_last < self.steady_tolerance:

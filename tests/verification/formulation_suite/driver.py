@@ -36,7 +36,7 @@ for entry in (REPOSITORY_ROOT, REPOSITORY_ROOT / "tests",
 from formulation_suite import tiers  # noqa: E402
 from formulation_suite.heat_pulse import PEAK_LINEAR_POWER  # noqa: E402
 
-TIERS = ("tier1", "tier2", "tier3a", "tier3b", "tier4", "tier5")
+TIERS = ("tier1", "tier2", "tier3a", "tier3b", "tier4", "tier5", "tier6")
 DEFAULT_RESULTS = REPOSITORY_ROOT / "results"
 
 
@@ -120,7 +120,7 @@ def calibrate_pulse(results_root: Path, target_peak_temperature: float = 18.0) -
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--tier", default="all", help="1, 2, 3a, 3b, 4 or all (comma list)")
+    parser.add_argument("--tier", default="all", help="1, 2, 3a, 3b, 4, 5, 6 or all (comma list)")
     parser.add_argument("--formulation", default="both", choices=("velocity", "mass_flow", "both"))
     parser.add_argument("--mode", default="single", choices=("single",),
                         help="only single-pass exists (no Picard sub-iteration in the solver)")

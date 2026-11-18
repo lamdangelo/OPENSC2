@@ -12,13 +12,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import brentq
 
 from formulation_suite import geometry
 from formulation_suite.geometry import ConductorSpec, NetworkCase
 from formulation_suite.heat_pulse import GaussianPulse, PEAK_LINEAR_POWER, SIGMA_X_FRACTION
 from formulation_suite.recorder import SuiteRecorder
 from reference.mms_residual import (
-    ManufacturedSolution, VelocityManufacturedSolution, residual as mms_residual,
+    BackflowManufacturedSolution, ManufacturedSolution, VelocityManufacturedSolution,
+    residual as mms_residual,
 )
 from reference.steady_network import ChannelSpec, solve_steady_network
 from reference.transmission_line import smooth_step
@@ -59,7 +61,15 @@ class OperatingPoint:
     channel_specs: list
     inputs: object
     friction: object
-    reference: object  # SteadyNetworkSolution with the volumes at 5.0/4.5 bar
+    # Design point used to build the cases: isothermal supply at 4.5 K with
+    # the volumes at exactly 5.0/4.5 bar (fixes the reservoir pressures).
+    nominal: object  # SteadyNetworkSolution
+    # Steady state of the coupled model as built (fixed reservoirs behind
+    # the far valves, isenthalpic supply valve): the Tier-1 reference and
+    # the base state of the Tier-2 reference.
+    reference: object  # SteadyNetworkSolution
+    supply_volume_temperature: float
+    return_volume_temperature: float
     impedance: float  # Z_line = c/A at the mean state
     far_resistance: float
     supply_reservoir: float
@@ -67,7 +77,7 @@ class OperatingPoint:
     mach: dict = field(default_factory=dict)
 
     def mass_flows(self, specs) -> dict:
-        return {spec.identifier: float(m) for spec, m in zip(specs, self.reference.mass_flows)}
+        return {spec.identifier: float(m) for spec, m in zip(specs, self.nominal.mass_flows)}
 
     def to_json(self) -> dict:
         return {
@@ -75,15 +85,62 @@ class OperatingPoint:
             "far_resistance": self.far_resistance,
             "supply_reservoir": self.supply_reservoir,
             "return_reservoir": self.return_reservoir,
-            "mass_flows": [float(m) for m in self.reference.mass_flows],
-            "total_mass_flow": self.reference.total_mass_flow,
+            "mass_flows": [float(m) for m in self.nominal.mass_flows],
+            "total_mass_flow": self.nominal.total_mass_flow,
             "mach": self.mach,
-            "pressure_supply_volume": self.reference.pressure_supply_volume,
-            "pressure_return_volume": self.reference.pressure_return_volume,
+            "pressure_supply_volume": self.nominal.pressure_supply_volume,
+            "pressure_return_volume": self.nominal.pressure_return_volume,
+            "steady_state": {
+                "mass_flows": [float(m) for m in self.reference.mass_flows],
+                "total_mass_flow": self.reference.total_mass_flow,
+                "pressure_supply_volume": self.reference.pressure_supply_volume,
+                "pressure_return_volume": self.reference.pressure_return_volume,
+                "temperature_supply_volume": self.supply_volume_temperature,
+                "temperature_return_volume": self.return_volume_temperature,
+            },
         }
 
 
 _OPERATING_POINT = None
+
+
+def throttled_steady_state(specs, far_resistance, supply_reservoir, return_reservoir):
+    """Steady state of the coupled model as built: reservoirs at fixed
+    pressure (supply at geometry.TEMPERATURE) behind the linear far valves,
+    and the supply volume at the temperature that conserves the enthalpy
+    across the supply valve, h(p_sv, T_sv) = h(p_res, T_res) (enthalpy
+    inflow of the revised node model). The flow split depends on T_sv and
+    T_sv on the volume pressure, so the two are iterated to a fixed point.
+    Returns (solution, T_sv, T_rv); T_rv is the enthalpy mixture of the
+    channel outflows at the return-volume pressure (the return valve is an
+    outflow and does not act on the node)."""
+    enthalpy = lambda temperature, pressure: geometry.helium_properties(  # noqa: E731
+        float(temperature), float(pressure))["enthalpy"]
+    reservoir_enthalpy = enthalpy(geometry.TEMPERATURE, supply_reservoir)
+    temperature = geometry.TEMPERATURE
+    for _ in range(50):
+        solution = solve_steady_network(specs, supply_reservoir, return_reservoir, temperature,
+                                        far_resistance, far_resistance, geometry.helium_properties,
+                                        profile_points=401)
+        updated = brentq(lambda T: enthalpy(T, solution.pressure_supply_volume) - reservoir_enthalpy,
+                         geometry.TEMPERATURE - 0.5, geometry.TEMPERATURE + 0.5, xtol=1.0e-13)
+        converged = abs(updated - temperature) < 1.0e-11
+        temperature = updated
+        if converged:
+            break
+    else:
+        raise RuntimeError("throttled steady state did not converge")
+    solution = solve_steady_network(specs, supply_reservoir, return_reservoir, temperature,
+                                    far_resistance, far_resistance, geometry.helium_properties,
+                                    profile_points=401)
+    outflow_enthalpy = sum(
+        m * enthalpy(profile.temperature[-1], profile.pressure[-1])
+        for m, profile in zip(solution.mass_flows, solution.profiles)
+    ) / solution.total_mass_flow
+    return_temperature = brentq(
+        lambda T: enthalpy(T, solution.pressure_return_volume) - outflow_enthalpy,
+        geometry.TEMPERATURE - 0.5, geometry.TEMPERATURE + 0.5, xtol=1.0e-13)
+    return solution, float(temperature), float(return_temperature)
 
 
 def operating_point(supply=geometry.SUPPLY_PRESSURE, return_pressure=geometry.RETURN_PRESSURE,
@@ -99,19 +156,23 @@ def operating_point(supply=geometry.SUPPLY_PRESSURE, return_pressure=geometry.RE
     friction = geometry.code_friction_law(inputs)
     specs = [ChannelSpec(f"CHAN1_C{k + 1}", L, inputs.cross_section, inputs.hydraulic_diameter, friction)
              for k, L in enumerate(geometry.LENGTHS)]
-    reference = solve_steady_network(specs, supply, return_pressure, geometry.TEMPERATURE,
-                                     0.0, 0.0, geometry.helium_properties, profile_points=401)
+    nominal = solve_steady_network(specs, supply, return_pressure, geometry.TEMPERATURE,
+                                   0.0, 0.0, geometry.helium_properties, profile_points=401)
     mean_state = geometry.helium_properties(geometry.TEMPERATURE, 0.5 * (supply + return_pressure))
     impedance = mean_state["speed_of_sound"] / inputs.cross_section
     far_resistance = geometry.FAR_RESISTANCE_FACTOR * impedance
-    total = reference.total_mass_flow
+    total = nominal.total_mass_flow
     mach = {}
-    for spec, profile in zip(specs, reference.profiles):
+    for spec, profile in zip(specs, nominal.profiles):
         c = geometry.helium_properties(float(profile.temperature[0]), float(profile.pressure[0]))["speed_of_sound"]
         mach[spec.identifier] = float(np.abs(profile.velocity).max() / c)
-    point = OperatingPoint(specs, inputs, friction, reference, impedance, far_resistance,
-                           supply + far_resistance * total, return_pressure - far_resistance * total,
-                           mach)
+    supply_reservoir = supply + far_resistance * total
+    return_reservoir = return_pressure - far_resistance * total
+    reference, supply_temperature, return_temperature = throttled_steady_state(
+        specs, far_resistance, supply_reservoir, return_reservoir)
+    point = OperatingPoint(specs, inputs, friction, nominal, reference, supply_temperature,
+                           return_temperature, impedance, far_resistance,
+                           supply_reservoir, return_reservoir, mach)
     if supply == geometry.SUPPLY_PRESSURE:
         _OPERATING_POINT = point
     return point
@@ -160,8 +221,8 @@ def tier1_spec(formulation: str, level: str, results_root: Path) -> RunSpec:
     case = NetworkCase(specs, SETTLE_COARSE[0], SETTLE_COARSE[1] + tier_cap, formulation,
                        supply_pressure=point.supply_reservoir, return_pressure=point.return_reservoir,
                        far_resistance=point.far_resistance,
-                       pressure_supply_volume=point.reference.pressure_supply_volume,
-                       pressure_return_volume=point.reference.pressure_return_volume,
+                       pressure_supply_volume=point.nominal.pressure_supply_volume,
+                       pressure_return_volume=point.nominal.pressure_return_volume,
                        mass_flows=point.mass_flows(specs),
                        spatial_times=[SETTLE_COARSE[1] + tier_cap], name="tier1")
     recorder = SuiteRecorder(settle_schedule=(SETTLE_COARSE,), tier_time_step=dt,
@@ -183,7 +244,7 @@ def tier2_spec(formulation: str, level: str, variant: str, results_root: Path) -
     point = operating_point()
     c_min = min(
         geometry.helium_properties(geometry.TEMPERATURE, p)["speed_of_sound"]
-        for p in (point.reference.pressure_supply_volume, point.reference.pressure_return_volume)
+        for p in (point.nominal.pressure_supply_volume, point.nominal.pressure_return_volume)
     )
     mesh_factor = 4 if variant == "dt" else factor
     dt_factor = 4 if variant == "dx" else factor
@@ -196,8 +257,8 @@ def tier2_spec(formulation: str, level: str, variant: str, results_root: Path) -
     case = NetworkCase(specs, SETTLE_COARSE[0], SETTLE_TIME + duration, formulation,
                        supply_pressure=point.supply_reservoir, return_pressure=point.return_reservoir,
                        far_resistance=point.far_resistance,
-                       pressure_supply_volume=point.reference.pressure_supply_volume,
-                       pressure_return_volume=point.reference.pressure_return_volume,
+                       pressure_supply_volume=point.nominal.pressure_supply_volume,
+                       pressure_return_volume=point.nominal.pressure_return_volume,
                        mass_flows=point.mass_flows(specs),
                        spatial_times=[SETTLE_TIME + duration], name="tier2")
     recorder = SuiteRecorder(settle_schedule=SETTLE_SCHEDULE,
@@ -276,8 +337,8 @@ def tier3b_spec(formulation: str, level: str, results_root: Path,
     case = NetworkCase(specs, SETTLE_COARSE[0], SETTLE_TIME + duration, formulation,
                        supply_pressure=point.supply_reservoir, return_pressure=point.return_reservoir,
                        far_resistance=point.far_resistance,
-                       pressure_supply_volume=point.reference.pressure_supply_volume,
-                       pressure_return_volume=point.reference.pressure_return_volume,
+                       pressure_supply_volume=point.nominal.pressure_supply_volume,
+                       pressure_return_volume=point.nominal.pressure_return_volume,
                        mass_flows=point.mass_flows(specs),
                        heated_strands={specs[1].identifier: True},
                        spatial_times=[SETTLE_TIME + duration], name="tier3b",
@@ -393,13 +454,33 @@ def manufactured_solution_velocity() -> VelocityManufacturedSolution:
         area=inputs.cross_section)
 
 
+def manufactured_solution_backflow() -> BackflowManufacturedSolution:
+    """Tier-6 solution: mass flow oscillating around zero (travelling wave
+    mdot_0 cos(2 pi (x/L - t/tau))), same p_M, T_M and parameters as Tier 4."""
+    return BackflowManufacturedSolution(
+        mass_flow_0=TIER4_MASS_FLOW, pressure_0=geometry.SUPPLY_PRESSURE,
+        pressure_drop=TIER4_PRESSURE_DROP, length=TIER4_LENGTH, period=TIER4_PERIOD,
+        temperature_0=geometry.TEMPERATURE)
+
+
+MANUFACTURED_TIERS = ("tier4", "tier5", "tier6")
+PRESCRIBED_FLOW_VARIABLE = {"tier4": "mass_flow", "tier5": "velocity", "tier6": "mass_flow"}
+
+
+def manufactured_solution_of(tier: str) -> ManufacturedSolution:
+    return {"tier4": manufactured_solution, "tier5": manufactured_solution_velocity,
+            "tier6": manufactured_solution_backflow}[tier]()
+
+
 def tier4_spec(formulation: str, level: str, results_root: Path, tier: str = "tier4") -> RunSpec:
     """Manufactured-solution run. ``tier`` selects the solution: 'tier4'
     prescribes the mass flow (velocity derived), 'tier5' prescribes the
-    velocity (mass flow derived); mesh, step, boundary values and recorder
-    are identical."""
+    velocity (mass flow derived), 'tier6' prescribes a mass flow oscillating
+    around zero (backflow; the inlet mass flow then follows mdot_M(0, t)
+    through the recorder's schedule); mesh, step, the other boundary values
+    and the recorder are identical."""
     factor = LEVEL_FACTORS[level]
-    solution = manufactured_solution() if tier == "tier4" else manufactured_solution_velocity()
+    solution = manufactured_solution_of(tier)
     inputs = geometry.channel_inputs(geometry.load_template())
     elements = TIER4_ELEMENTS * factor
     dt = TIER4_TIME_STEP / factor
@@ -419,11 +500,13 @@ def tier4_spec(formulation: str, level: str, results_root: Path, tier: str = "ti
     recorder = SuiteRecorder(tier_time_step=dt, tier_duration=TIER4_PERIOD,
                              snapshot_times=snapshot_times,
                              fluid_source=ManufacturedSource(solution, formulation, inputs),
-                             initial_state=manufactured_initial_state(solution))
+                             initial_state=manufactured_initial_state(solution),
+                             inlet_mass_flow_schedule=getattr(solution, "inlet_mass_flow", None))
     params = {"tier": tier, "formulation": formulation, "level": level, "factor": factor,
               "time_step": dt, "elements": [elements], "length": TIER4_LENGTH,
               "period": TIER4_PERIOD, "manufactured": {
-                  "prescribed_flow_variable": "mass_flow" if tier == "tier4" else "velocity",
+                  "prescribed_flow_variable": PRESCRIBED_FLOW_VARIABLE[tier],
+                  "backflow": tier == "tier6",
                   "mass_flow_0": solution.mass_flow_0, "pressure_0": solution.pressure_0,
                   "pressure_drop": solution.pressure_drop, "temperature_0": solution.temperature_0}}
     return RunSpec(tier, formulation, level, "prop", directory, recorder, params, write)
@@ -455,7 +538,7 @@ def run_specs(tier: str, formulations, levels, results_root: Path, quick: bool =
             elif tier == "tier3b":
                 specs.append(tier3b_spec(formulation, level, results_root))
                 specs.append(tier3b_spec(formulation, level, results_root, htc_model=1))
-            elif tier in ("tier4", "tier5"):
+            elif tier in MANUFACTURED_TIERS:
                 specs.append(tier4_spec(formulation, level, results_root, tier=tier))
                 if not quick and level == "h4":
                     specs.append(tier4_spec(formulation, "h8", results_root, tier=tier))
