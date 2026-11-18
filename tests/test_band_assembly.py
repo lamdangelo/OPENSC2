@@ -64,3 +64,54 @@ def test_assemble_system_matrices_uses_kernel_on_all_four_matrices():
 def test_numba_kernel_is_selected_when_available():
     pytest.importorskip("numba")
     assert smc._scatter_element_matrices_into_band is smc._scatter_into_band_numba
+
+
+# --------------------------------------------------------------------------
+# Fused Gauss-point -> band assembly
+# --------------------------------------------------------------------------
+
+
+def make_gauss_case(number_of_elements, nodofs, seed):
+    rng = np.random.default_rng(seed)
+    gauss = smc.GaussPointMatrices(
+        *(rng.standard_normal((number_of_elements, nodofs, nodofs)) for _ in range(4))
+    )
+    conductor = SimpleNamespace(
+        band=SimpleNamespace(half_bandwidth=2 * nodofs),
+        equation_counts=SimpleNamespace(
+            degrees_of_freedom_per_node=nodofs,
+            degrees_of_freedom_per_element=2 * nodofs,
+        ),
+        mesh=SimpleNamespace(
+            number_of_elements=number_of_elements,
+            element_lengths=rng.uniform(0.5e-2, 2.0e-2, number_of_elements),
+        ),
+    )
+    shape = (4 * nodofs - 1, nodofs * (number_of_elements + 1))
+    return gauss, conductor, shape
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1.0 / 6.0])
+@pytest.mark.parametrize("number_of_elements, nodofs", [(1, 1), (2, 1), (3, 2), (7, 3), (40, 6), (13, 31)])
+def test_fused_assembly_matches_element_pipeline_bit_for_bit(number_of_elements, nodofs, alpha):
+    gauss, conductor, shape = make_gauss_case(number_of_elements, nodofs, seed=nodofs)
+    expected = smc.SystemMatrices(*(np.zeros(shape) for _ in range(4)))
+    smc._assemble_from_gauss_numpy(expected, gauss, conductor, alpha)
+    result = smc.SystemMatrices(*(np.zeros(shape) for _ in range(4)))
+    returned = smc.assemble_system_matrices_from_gauss(result, gauss, conductor, alpha)
+    assert returned is result
+    for matrix, reference in zip(result, expected):
+        np.testing.assert_array_equal(matrix, reference)
+
+
+def test_fused_kernel_is_selected_when_available():
+    pytest.importorskip("numba")
+    assert smc._FUSED_KERNEL_AVAILABLE
+
+
+def test_step_takes_element_route_when_a_builder_is_wrapped(monkeypatch):
+    from opensc2.numerics import transient_solution_functions as tsf
+
+    assert not tsf._element_pipeline_is_hooked()
+    monkeypatch.setattr(tsf, "build_elkmat", lambda *args, **kwargs: None)
+    assert tsf._element_pipeline_is_hooked()

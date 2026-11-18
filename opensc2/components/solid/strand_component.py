@@ -15,6 +15,14 @@ from opensc2.properties_of_materials.material import (
 )
 
 
+def complement_indices(size: int, indices: np.ndarray) -> np.ndarray:
+    """Sorted indices of range(size) that are not in indices (the result of
+    np.setdiff1d(np.arange(size), indices), without sorting)."""
+    mask = np.ones(size, dtype=bool)
+    mask[indices] = False
+    return np.nonzero(mask)[0]
+
+
 class StrandComponent(SolidComponent):
 
     ### INPUT PARAMETERS

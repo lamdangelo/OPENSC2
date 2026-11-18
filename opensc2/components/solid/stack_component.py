@@ -7,7 +7,10 @@ from scipy import optimize
 from typing import Tuple, Union
 
 # Import classes
-from opensc2.components.solid.strand_component import StrandComponent
+from opensc2.components.solid.strand_component import (
+    StrandComponent,
+    complement_indices,
+)
 from opensc2.properties_of_materials.material import material_for
 
 from opensc2.components.solid.stack_component_inputs import StackComponentInputs
@@ -846,8 +849,8 @@ class StackComponent(StrandComponent):
         self._electric_regime_gauss = {
             "sc": ind_sc_gauss,
             "sharing": regime_sharing_gauss,
-            "normal": np.setdiff1d(
-                np.arange(self.gauss_fields.temperature.size),
+            "normal": complement_indices(
+                self.gauss_fields.temperature.size,
                 np.concatenate((ind_sc_gauss, regime_sharing_gauss)),
             ),
             "i_sc": sc_current_full,

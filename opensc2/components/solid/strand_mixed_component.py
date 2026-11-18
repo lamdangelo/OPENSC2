@@ -4,7 +4,10 @@ from opensc2.physical_fields.physical_field import FieldContainer, GridLocation
 from scipy import optimize
 from typing import Tuple, Union
 
-from opensc2.components.solid.strand_component import StrandComponent
+from opensc2.components.solid.strand_component import (
+    StrandComponent,
+    complement_indices,
+)
 from opensc2.properties_of_materials.material import material_for
 from opensc2.components.solid.strand_mixed_component_inputs import StrandMixedComponentInputs
 from opensc2.components.solid.solid_component_inputs import StrandComponentOperations
@@ -823,8 +826,8 @@ class StrandMixedComponent(StrandComponent):
         self._electric_regime_gauss = {
             "sc": regime_sc_global,
             "sharing": regime_sharing_global,
-            "normal": np.setdiff1d(
-                np.arange(self.gauss_fields.temperature.size),
+            "normal": complement_indices(
+                self.gauss_fields.temperature.size,
                 np.concatenate((regime_sc_global, regime_sharing_global)),
             ),
             "i_sc": sc_current_full,

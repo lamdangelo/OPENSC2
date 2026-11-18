@@ -25,7 +25,7 @@ Ported from the private methods of the Conductor class:
 """
 
 import numpy as np
-from scipy.sparse import bmat
+from scipy.sparse import bmat, coo_matrix, csr_matrix
 
 from opensc2.electromagnetics.inductance import build_inductance_matrix
 
@@ -92,8 +92,21 @@ def build_mass_matrix(conductor: object) -> None:
     build_inductance_matrix(conductor)
 
     n_el = conductor.electric.total_elements_current_carriers
-    conductor.electric.electric_mass_matrix[:n_el, :n_el] = conductor.electric.inductance_matrix
-    conductor.electric.electric_mass_matrix = conductor.electric.electric_mass_matrix.tocsr(copy=True)
+    mass_matrix = conductor.electric.electric_mass_matrix
+    if mass_matrix.nnz == 0:
+        # Empty matrix (the regular case): place the non-zero entries of the
+        # inductance block directly. Writing the dense block into the LIL
+        # matrix by slice assignment gives the same CSR matrix but costs
+        # seconds at 10^4 elements.
+        block = coo_matrix(np.asarray(conductor.electric.inductance_matrix))
+        conductor.electric.electric_mass_matrix = csr_matrix(
+            (block.data, (block.row, block.col)),
+            shape=mass_matrix.shape,
+            dtype=mass_matrix.dtype,
+        )
+        return
+    mass_matrix[:n_el, :n_el] = conductor.electric.inductance_matrix
+    conductor.electric.electric_mass_matrix = mass_matrix.tocsr(copy=True)
 
 
 def build_known_term_vector(conductor: object) -> None:

@@ -139,7 +139,38 @@ def isobaric_specific_heat_cu_nist(t):
 
 
 # Function rhoecu_nist starts here
+# Most recent evaluations of electrical_resistivity_cu_nist. Within one time
+# step the correlation is requested several times at identical points (the
+# stabilizer resistivity, the thermal conductivity -- which divides by it --
+# and the electric resistance); the stored result is returned when the three
+# inputs are equal element by element, so the values are those of a fresh
+# evaluation.
+_RESISTIVITY_CACHE_SIZE = 4
+_resistivity_cache = []
+
+
 def electrical_resistivity_cu_nist(t, b, rrr):
+    """Electrical resistivity of copper in Ohm m (see
+    _evaluate_electrical_resistivity_cu_nist), with reuse of the most recent
+    results for repeated identical inputs."""
+    t = np.array(t)
+    b = np.array(b)
+    rrr = np.array(rrr)
+    for cached_t, cached_b, cached_rrr, cached_rho in _resistivity_cache:
+        if (
+            np.array_equal(cached_t, t)
+            and np.array_equal(cached_b, b)
+            and np.array_equal(cached_rrr, rrr)
+        ):
+            return cached_rho.copy()
+    rho = _evaluate_electrical_resistivity_cu_nist(t, b, rrr)
+    _resistivity_cache.append((t, b, rrr, rho.copy()))
+    if len(_resistivity_cache) > _RESISTIVITY_CACHE_SIZE:
+        del _resistivity_cache[0]
+    return rho
+
+
+def _evaluate_electrical_resistivity_cu_nist(t, b, rrr):
     """
     # function rho=rhoecu(t,b,rrr)
     #
@@ -189,8 +220,8 @@ def electrical_resistivity_cu_nist(t, b, rrr):
     rho = np.zeros(t.shape)
     rhoN = np.zeros(t.shape)
 
-    jok = np.nonzero((rrr > 1.0) & (b >= 0) & (t > 0))  # modified by Placido Daniele
-    jng = np.setdiff1d(np.r_[:: len(t)], jok)  # modified by Placido Daniele
+    in_range = (rrr > 1.0) & (b >= 0) & (t > 0)
+    jok = np.nonzero(in_range)  # modified by Placido Daniele
 
     jokb = np.nonzero((rrr > 1.0) & (b > 0) & (t > 0))  # modified by Placido Daniele
 
@@ -203,7 +234,8 @@ def electrical_resistivity_cu_nist(t, b, rrr):
         xxx = np.zeros(t.shape)
         ccc = np.zeros(t.shape)
 
-        xxx[jokb] = rhoecu0_nist(T0, rrr) / rhoecu0_nist(t[jokb], rrr) * b[jokb]
+        # rhoN already holds rhoecu0_nist(t, rrr) on jok, which contains jokb.
+        xxx[jokb] = rhoecu0_nist(T0, rrr) / rhoN[jokb] * b[jokb]
 
         # The Fickett log10 polynomial is a fit for xxx >~ 1; extrapolated
         # to small xxx (vanishing field, e.g. a field map scaled by an
@@ -221,7 +253,7 @@ def electrical_resistivity_cu_nist(t, b, rrr):
 
         rho[jok] = rhoN[jok] * (1.0 + ccc[jok])
 
-    if jng.size > 0:  # jng is not empty, modified by Placido Daniele
+    if not np.all(in_range):  # some point out of range
         warnings.warn("some data out of range in rhoecu")
 
     return rho  # end of the function

@@ -1264,8 +1264,6 @@ def update_real_time_plots(conductor):
         s_comp.update_rtp_max_temperature[s_comp.inputs.show_figure](conductor, s_comp)
         # End for s_comp.
 
-    plt.pause(5e-3)
-
     # End function update_real_time_plots.
 
 

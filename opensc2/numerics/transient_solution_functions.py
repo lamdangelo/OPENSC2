@@ -27,6 +27,7 @@ from opensc2.numerics.step_matrix_construction import (
     build_elsmat,
     build_elslod,
     assemble_system_matrices,
+    assemble_system_matrices_from_gauss,
     assemble_syslod,
     eval_system_matrix,
     SystemMatrices,
@@ -314,6 +315,28 @@ def evaluate_time_accuracy_eigenvalue(conductor):
         elif RES < 0.0:
             X2 = conductor.time_state.time_accuracy_eigenvalue
 
+_ELEMENT_PIPELINE = (
+    build_elmmat,
+    build_elamat,
+    build_elkmat,
+    build_elsmat,
+    assemble_system_matrices,
+)
+
+
+def _element_pipeline_is_hooked() -> bool:
+    """True when a module-level name of the element-matrix pipeline has been
+    replaced (studies and tests wrap build_el*mat / assemble_system_matrices
+    on this module to capture Gauss-point, element or band matrices)."""
+    return (
+        build_elmmat,
+        build_elamat,
+        build_elkmat,
+        build_elsmat,
+        assemble_system_matrices,
+    ) != _ELEMENT_PIPELINE
+
+
 def assemble_thermal_hydraulic_system(conductor, qsource):
 
     """Assembly phase of one transient step: build and assemble all element
@@ -435,11 +458,6 @@ def assemble_thermal_hydraulic_system(conductor, qsource):
     # Basic source term vector initialization to zeros at every Gauss point.
     source_vector = array_initialization(
         (number_of_elements, ndf, 2), conductor.time_state.cond_num_step
-    )
-    # Element matrices initialization to zeros for every element;
-    # shape (number_of_elements, ndf2, ndf2).
-    element_matrices = ElementMatrices(
-        *(np.zeros((number_of_elements, ndf2, ndf2)) for _ in range(4))
     )
     # Element source term vector initialization to zeros for every element.
     element_load_vector = array_initialization(
@@ -636,51 +654,73 @@ def assemble_thermal_hydraulic_system(conductor, qsource):
         # (OPENSC2_DEBUG_CHECKS=1).
         check_source_consistency(gauss_point_matrices.source_jacobian, conductor)
 
-    # COMPUTE THE MASS AND CAPACITY MATRIX
-    # array smart
-    element_matrices.mass_capacity = build_elmmat(
-        element_matrices.mass_capacity,
-        gauss_point_matrices.mass_capacity,
-        conductor,
-        ALFA,
-    )
+    # COMPUTE THE ELEMENT MATRICES AND ASSEMBLE THEM (all elements at once)
+    if _element_pipeline_is_hooked():
+        # A study or test has wrapped one of the element-matrix builders or
+        # the band assembly of this module to capture intermediate matrices:
+        # take the explicit route through the element matrices so that the
+        # wrappers see them. Bit-identical to the fused route below.
+        # Element matrices initialization to zeros for every element;
+        # shape (number_of_elements, ndf2, ndf2).
+        element_matrices = ElementMatrices(
+            *(np.zeros((number_of_elements, ndf2, ndf2)) for _ in range(4))
+        )
+        # COMPUTE THE MASS AND CAPACITY MATRIX
+        # array smart
+        element_matrices.mass_capacity = build_elmmat(
+            element_matrices.mass_capacity,
+            gauss_point_matrices.mass_capacity,
+            conductor,
+            ALFA,
+        )
 
-    # COMPUTE THE CONVECTION MATRIX
-    # array smart
-    element_matrices.flux_jacobian = build_elamat(
-        element_matrices.flux_jacobian,
-        gauss_point_matrices.flux_jacobian,
-        conductor,
-    )
+        # COMPUTE THE CONVECTION MATRIX
+        # array smart
+        element_matrices.flux_jacobian = build_elamat(
+            element_matrices.flux_jacobian,
+            gauss_point_matrices.flux_jacobian,
+            conductor,
+        )
 
-    # COMPUTE THE DIFFUSION MATRIX
-    # array smart
-    element_matrices.diffusion = build_elkmat(
-        element_matrices.diffusion,
-        gauss_point_matrices.diffusion,
-        conductor,
-    )
+        # COMPUTE THE DIFFUSION MATRIX
+        # array smart
+        element_matrices.diffusion = build_elkmat(
+            element_matrices.diffusion,
+            gauss_point_matrices.diffusion,
+            conductor,
+        )
 
-    # COMPUTE THE SOURCE MATRIX
-    # array smart
-    element_matrices.source_jacobian = build_elsmat(
-        element_matrices.source_jacobian,
-        gauss_point_matrices.source_jacobian,
-        conductor,
-    )
+        # COMPUTE THE SOURCE MATRIX
+        # array smart
+        element_matrices.source_jacobian = build_elsmat(
+            element_matrices.source_jacobian,
+            gauss_point_matrices.source_jacobian,
+            conductor,
+        )
+
+        # ASSEMBLE THE MATRICES (all elements at once)
+        system_matrices = assemble_system_matrices(
+            system_matrices,
+            element_matrices,
+            conductor,
+        )
+
+    else:
+        # Gauss-point matrices straight into the band matrices (mass and
+        # capacity, convection, diffusion, source), skipping the element
+        # matrices.
+        system_matrices = assemble_system_matrices_from_gauss(
+            system_matrices,
+            gauss_point_matrices,
+            conductor,
+            ALFA,
+        )
 
     # COMPUTE THE SOURCE VECTOR (ANALYTIC INTEGRATION)
     # array smart
     element_load_vector = build_elslod(
         element_load_vector,
         source_vector,
-        conductor,
-    )
-
-    # ASSEMBLE THE MATRICES (all elements at once)
-    system_matrices = assemble_system_matrices(
-        system_matrices,
-        element_matrices,
         conductor,
     )
 
@@ -1138,23 +1178,23 @@ def eval_eigenvalues(
     # COMPUTE THE EIGENVALUES
     for f_comp in conductor.inventory.fluids.collection:
         # velocity
-        sub_array[eq_idx[f_comp.identifier].velocity] = max(
+        sub_array[eq_idx[f_comp.identifier].velocity] = (
             array[eq_idx[f_comp.identifier].velocity::ndf]
-        )
+            ).max()
         # pressure
-        sub_array[eq_idx[f_comp.identifier].pressure] = max(
+        sub_array[eq_idx[f_comp.identifier].pressure] = (
             array[eq_idx[f_comp.identifier].pressure::ndf]
-        )
+            ).max()
         # temperature
-        sub_array[eq_idx[f_comp.identifier].temperature] = max(
+        sub_array[eq_idx[f_comp.identifier].temperature] = (
             array[eq_idx[f_comp.identifier].temperature::ndf]
-        )
+            ).max()
     # Loop on SolidComponent.
     for s_comp in conductor.inventory.solids.collection:
         # temperature
-        sub_array[eq_idx[s_comp.identifier]] = max(
+        sub_array[eq_idx[s_comp.identifier]] = (
             array[eq_idx[s_comp.identifier]::ndf]
-        )
+            ).max()
     
     return sub_array
 

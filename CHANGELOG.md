@@ -4,6 +4,27 @@ All notable changes to OPENSC² are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Performance of the time loop (about 2.2 times faster on the W7-X
+  winding-pack model, 6 conductors of 14 000 elements):
+  - the tabulated fluid properties are evaluated by a compiled kernel that
+    computes all requested properties of a point in one pass (same B-splines
+    as before; values differ at round-off level, 1e-15 relative);
+  - the band matrices are assembled directly from the Gauss-point matrices
+    by a compiled kernel (bit-identical; the element-matrix route is kept
+    for studies and tests that wrap `build_el*mat` or
+    `assemble_system_matrices`, and as fallback without numba);
+  - the copper resistivity reuses its most recent results for identical
+    inputs, index complements no longer sort, the eigenvalue estimate uses
+    the array maximum, and the electric mass matrix is built without the
+    LIL slice assignment (all bit-identical).
+- `electrical_resistivity_cu_nist` (copper and MgB2 modules) now warns when a
+  point is out of range (RRR <= 1, negative field, non-positive
+  temperature); the check was ineffective before.
+
 ## [2.0.0] - 2026-10-09
 
 First tagged release of the refactored OPENSC² fork maintained by the

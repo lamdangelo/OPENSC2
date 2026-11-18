@@ -402,8 +402,8 @@ def electrical_resistivity_cu_nist(t, b, rrr):
     rho = np.zeros(t.shape)
     rhoN = np.zeros(t.shape)
 
-    jok = np.nonzero((rrr > 1.0) & (b >= 0) & (t > 0))  # modified by Placido Daniele
-    jng = np.setdiff1d(np.r_[:: len(t)], jok)  # modified by Placido Daniele
+    in_range = (rrr > 1.0) & (b >= 0) & (t > 0)
+    jok = np.nonzero(in_range)  # modified by Placido Daniele
 
     jokb = np.nonzero((rrr > 1.0) & (b > 0) & (t > 0))  # modified by Placido Daniele
 
@@ -432,7 +432,7 @@ def electrical_resistivity_cu_nist(t, b, rrr):
 
         rho[jok] = rhoN[jok] * (1.0 + ccc[jok])
 
-    if jng.size > 0:  # jng is not empty, modified by Placido Daniele
+    if not np.all(in_range):  # some point out of range
         warnings.warn("some data out of range in rhoecu")
 
     return rho  # end of the function

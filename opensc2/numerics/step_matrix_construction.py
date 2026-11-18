@@ -527,6 +527,145 @@ try:  # compiled kernel (about 2.5x faster than the numpy scatter at 10^4 elemen
 except ImportError:  # pragma: no cover - exercised only without numba
     _scatter_element_matrices_into_band = _scatter_into_band_numpy
 
+def _assemble_from_gauss_numpy(
+    system_matrices: "SystemMatrices",
+    gauss_point_matrices: "GaussPointMatrices",
+    conductor: Conductor,
+    alpha: float,
+) -> None:
+    """Reference pipeline: element matrices of all elements, then the band
+    scatter (the route taken when numba is missing)."""
+    number_of_elements = conductor.mesh.number_of_elements
+    ndf2 = conductor.equation_counts.degrees_of_freedom_per_element
+    element_matrices = ElementMatrices(
+        *(np.zeros((number_of_elements, ndf2, ndf2)) for _ in range(4))
+    )
+    build_elmmat(
+        element_matrices.mass_capacity, gauss_point_matrices.mass_capacity,
+        conductor, alpha,
+    )
+    build_elamat(
+        element_matrices.flux_jacobian, gauss_point_matrices.flux_jacobian,
+        conductor,
+    )
+    build_elkmat(
+        element_matrices.diffusion, gauss_point_matrices.diffusion, conductor
+    )
+    build_elsmat(
+        element_matrices.source_jacobian,
+        gauss_point_matrices.source_jacobian,
+        conductor,
+    )
+    assemble_system_matrices(system_matrices, element_matrices, conductor)
+
+
+try:  # fused kernel (about 2.5x faster than element matrices + scatter)
+    @_numba.njit(cache=True)
+    def _assemble_from_gauss_numba(
+        mass_capacity, flux_jacobian, diffusion, source_jacobian,
+        gauss_mass_capacity, gauss_flux_jacobian, gauss_diffusion,
+        gauss_source_jacobian, element_lengths, alpha,
+    ):
+        # Gauss-point entry (r, c) of element e feeds the four element
+        # blocks (r, c), (r, c+ndf), (r+ndf, c), (r+ndf, c+ndf) with the
+        # weights of build_elmmat / build_elamat / build_elkmat /
+        # build_elsmat; element entry (R, C) goes to band entry
+        # (half-1-R+C, ndf*e + R). The arithmetic of every weight is written
+        # exactly as in the numpy builders and each band entry receives at
+        # most two contributions (consecutive elements, in element order),
+        # so the result equals the reference pipeline bit for bit.
+        number_of_elements = gauss_mass_capacity.shape[0]
+        ndf = gauss_mass_capacity.shape[1]
+        half = 2 * ndf
+        diagonal_weight = 1. / 3. + alpha
+        off_diagonal_weight = 1. / 6. - alpha
+        for element in range(number_of_elements):
+            length = element_lengths[element]
+            mass_diagonal = length * diagonal_weight
+            mass_off_diagonal = length * off_diagonal_weight
+            first_column = ndf * element
+            for row in range(ndf):
+                upper = first_column + row
+                lower = upper + ndf
+                for column in range(ndf):
+                    band = half - 1 - row + column
+                    value = gauss_mass_capacity[element, row, column]
+                    diagonal = mass_diagonal * value
+                    off_diagonal = mass_off_diagonal * value
+                    mass_capacity[band, upper] += diagonal
+                    mass_capacity[band + ndf, upper] += off_diagonal
+                    mass_capacity[band - ndf, lower] += off_diagonal
+                    mass_capacity[band, lower] += diagonal
+
+                    block = gauss_flux_jacobian[element, row, column] / 2.
+                    flux_jacobian[band, upper] += -block
+                    flux_jacobian[band + ndf, upper] += block
+                    flux_jacobian[band - ndf, lower] += -block
+                    flux_jacobian[band, lower] += block
+
+                    block = gauss_diffusion[element, row, column] / length
+                    diffusion[band, upper] += block
+                    diffusion[band + ndf, upper] += -block
+                    diffusion[band - ndf, lower] += -block
+                    diffusion[band, lower] += block
+
+                    diagonal = (
+                        gauss_source_jacobian[element, row, column] * length / 3.
+                    )
+                    off_diagonal = diagonal / 2.
+                    source_jacobian[band, upper] += diagonal
+                    source_jacobian[band + ndf, upper] += off_diagonal
+                    source_jacobian[band - ndf, lower] += off_diagonal
+                    source_jacobian[band, lower] += diagonal
+
+    _FUSED_KERNEL_AVAILABLE = True
+except NameError:  # pragma: no cover - exercised only without numba
+    _FUSED_KERNEL_AVAILABLE = False
+
+
+def assemble_system_matrices_from_gauss(
+    system_matrices: "SystemMatrices",
+    gauss_point_matrices: "GaussPointMatrices",
+    conductor: Conductor,
+    alpha: float = 0,
+) -> "SystemMatrices":
+    """Assemble MASMAT, FLXMAT, DIFMAT and SORMAT directly from the
+    Gauss-point matrices of all elements.
+
+    Equivalent, bit for bit, to build_elmmat / build_elamat / build_elkmat /
+    build_elsmat followed by assemble_system_matrices, without the four
+    intermediate (number_of_elements, NODOFS2, NODOFS2) element-matrix
+    batches. system_matrices must be zero-initialized band matrices.
+
+    Args:
+        system_matrices (SystemMatrices): zero-initialized MASMAT, FLXMAT, DIFMAT and SORMAT.
+        gauss_point_matrices (GaussPointMatrices): Gauss-point matrices M, A, K and S of all elements.
+        conductor (Conductor): object with all the information of the conductor.
+        alpha (float, optional): Lumped/consistent mass parameter. Defaults to 0.
+
+    Returns:
+        SystemMatrices: the assembled matrices (updated in place).
+    """
+    if not _FUSED_KERNEL_AVAILABLE:
+        _assemble_from_gauss_numpy(
+            system_matrices, gauss_point_matrices, conductor, alpha
+        )
+        return system_matrices
+    _assemble_from_gauss_numba(
+        system_matrices.mass_capacity,
+        system_matrices.flux_jacobian,
+        system_matrices.diffusion,
+        system_matrices.source_jacobian,
+        np.ascontiguousarray(gauss_point_matrices.mass_capacity, dtype=float),
+        np.ascontiguousarray(gauss_point_matrices.flux_jacobian, dtype=float),
+        np.ascontiguousarray(gauss_point_matrices.diffusion, dtype=float),
+        np.ascontiguousarray(gauss_point_matrices.source_jacobian, dtype=float),
+        np.ascontiguousarray(conductor.mesh.element_lengths, dtype=float),
+        float(alpha),
+    )
+    return system_matrices
+
+
 def assemble_syslod(
     array:np.ndarray,
     conductor:Conductor,

@@ -218,13 +218,163 @@ class _FluidPropertyTable:
             )
             for k, alias in enumerate(_ABSTRACT_STATE_GETTER_NAMES)
         }
+        # Compiled evaluation: all splines share the knot vectors, so their
+        # B-spline coefficients are stacked as (temperature index, pressure
+        # index, property) and one kernel pass locates the knot interval and
+        # forms the basis functions once per point for every property.
+        self._column = {
+            alias: k for k, alias in enumerate(_ABSTRACT_STATE_GETTER_NAMES)
+        }
+        first = next(iter(self._splines.values()))
+        self._temperature_knots, self._pressure_knots = (
+            np.ascontiguousarray(knots, dtype=float)
+            for knots in first.get_knots()
+        )
+        shape = (
+            self._temperature_knots.size - 4,
+            self._pressure_knots.size - 4,
+        )
+        self._coefficients = np.ascontiguousarray(
+            np.stack(
+                [
+                    spline.get_coeffs().reshape(shape)
+                    for spline in self._splines.values()
+                ],
+                axis=-1,
+            )
+        )
+        for spline in self._splines.values():
+            knots = spline.get_knots()
+            if not (
+                np.array_equal(knots[0], self._temperature_knots)
+                and np.array_equal(knots[1], self._pressure_knots)
+            ):  # pragma: no cover - same grid for every property
+                raise RuntimeError("Property splines do not share the knots.")
 
     def evaluate(self, alias: str, temperature: np.ndarray,
                  pressure: np.ndarray) -> np.ndarray:
+        """One property at the given points (shape of the broadcast inputs)."""
+        return self.evaluate_many((alias,), temperature, pressure)[0]
+
+    def evaluate_many(self, aliases, temperature: np.ndarray,
+                      pressure: np.ndarray) -> np.ndarray:
+        """Several properties at the given points in one pass.
+
+        Returns an array of shape (len(aliases),) + broadcast input shape;
+        row k holds the property aliases[k]. The compiled kernel evaluates
+        the same tensor-product B-splines as RectBivariateSpline.ev (equal
+        to rounding); without numba the scipy evaluation is used."""
         log_temperature = np.clip(np.log(temperature),
                                   *self._log_temperature_bounds)
         log_pressure = np.clip(np.log(pressure), *self._log_pressure_bounds)
-        return self._splines[alias].ev(log_temperature, log_pressure)
+        log_temperature, log_pressure = np.broadcast_arrays(
+            log_temperature, log_pressure
+        )
+        if _evaluate_splines_numba is None:
+            return np.stack(
+                [
+                    self._splines[alias].ev(log_temperature, log_pressure)
+                    for alias in aliases
+                ]
+            )
+        shape = log_temperature.shape
+        values = np.empty((len(aliases), log_temperature.size))
+        _evaluate_splines_numba(
+            self._temperature_knots,
+            self._pressure_knots,
+            self._coefficients,
+            np.array([self._column[alias] for alias in aliases], dtype=np.int64),
+            np.ascontiguousarray(log_temperature, dtype=float).reshape(-1),
+            np.ascontiguousarray(log_pressure, dtype=float).reshape(-1),
+            values,
+        )
+        return values.reshape((len(aliases),) + shape)
+
+
+try:  # compiled spline evaluation (about 10-20x faster than scipy's ev)
+    import numba as _numba
+
+    @_numba.njit(cache=True)
+    def _knot_interval(knots, value, guess):
+        """Index i with knots[i] <= value < knots[i+1] among the cubic
+        B-spline intervals 3 .. len(knots)-5 (the last one closed on the
+        right), starting the search from guess."""
+        last = knots.size - 5
+        i = min(max(guess, 3), last)
+        while i > 3 and value < knots[i]:
+            i -= 1
+        while i < last and value >= knots[i + 1]:
+            i += 1
+        return i
+
+    @_numba.njit(cache=True)
+    def _cubic_basis(knots, value, interval, basis, left, right):
+        """The four cubic B-splines that are non-zero on the knot interval
+        (de Boor-Cox recurrence, as in FITPACK's fpbspl)."""
+        basis[0] = 1.0
+        for j in range(1, 4):
+            left[j] = value - knots[interval + 1 - j]
+            right[j] = knots[interval + j] - value
+            saved = 0.0
+            for r in range(j):
+                term = basis[r] / (right[r + 1] + left[j - r])
+                basis[r] = saved + right[r + 1] * term
+                saved = left[j - r] * term
+            basis[j] = saved
+
+    @_numba.njit(cache=True)
+    def _evaluate_splines_numba(temperature_knots, pressure_knots,
+                                coefficients, columns, log_temperature,
+                                log_pressure, values):
+        # Interior knots are the (logarithmically uniform) grid points, so
+        # the interval follows from the spacing; _knot_interval corrects the
+        # guess and keeps the result right for any knot vector.
+        temperature_last = temperature_knots.size - 5
+        pressure_last = pressure_knots.size - 5
+        temperature_origin = temperature_knots[3]
+        pressure_origin = pressure_knots[3]
+        temperature_spacing = (
+            temperature_knots[temperature_last + 1] - temperature_origin
+        ) / (temperature_last + 1)
+        pressure_spacing = (
+            pressure_knots[pressure_last + 1] - pressure_origin
+        ) / (pressure_last + 1)
+        temperature_basis = np.empty(4)
+        pressure_basis = np.empty(4)
+        left = np.empty(4)
+        right = np.empty(4)
+        for point in range(log_temperature.size):
+            x = log_temperature[point]
+            y = log_pressure[point]
+            if not (x == x and y == y):
+                for k in range(columns.size):
+                    values[k, point] = np.nan
+                continue
+            i = _knot_interval(
+                temperature_knots, x,
+                int((x - temperature_origin) / temperature_spacing) + 2,
+            )
+            j = _knot_interval(
+                pressure_knots, y,
+                int((y - pressure_origin) / pressure_spacing) + 2,
+            )
+            _cubic_basis(temperature_knots, x, i, temperature_basis, left, right)
+            _cubic_basis(pressure_knots, y, j, pressure_basis, left, right)
+            for k in range(columns.size):
+                column = columns[k]
+                total = 0.0
+                for a in range(4):
+                    partial = 0.0
+                    for b in range(4):
+                        partial += (
+                            pressure_basis[b]
+                            * coefficients[i - 3 + a, j - 3 + b, column]
+                        )
+                    total += temperature_basis[a] * partial
+                values[k, point] = total
+
+except ImportError:  # pragma: no cover - exercised only without numba
+    _evaluate_splines_numba = None
 
 
 def _fill_from_finite_neighbours(grid: np.ndarray) -> np.ndarray:
@@ -661,6 +811,18 @@ def compute_properties(fluid_type: FluidType,
     fast_names = []
     getters = []
     results = {}
+    if table is not None:
+        # All tabulated properties in one pass over the points.
+        tabulated = {
+            result_name: alias
+            for result_name, alias in property_aliases.items()
+            if alias in _ABSTRACT_STATE_GETTER_NAMES
+        }
+        if tabulated:
+            values = table.evaluate_many(
+                tuple(tabulated.values()), temperature, pressure
+            )
+            results.update(zip(tabulated, values))
     for result_name, alias in property_aliases.items():
         getter_name = _ABSTRACT_STATE_GETTER_NAMES.get(alias)
         if getter_name is None:
@@ -669,7 +831,7 @@ def compute_properties(fluid_type: FluidType,
                 fluid_type, alias, temperature, pressure
             )
         elif table is not None:
-            results[result_name] = table.evaluate(alias, temperature, pressure)
+            continue
         else:
             fast_names.append(result_name)
             getters.append(getattr(state, getter_name))
