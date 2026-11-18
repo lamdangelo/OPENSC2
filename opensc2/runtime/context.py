@@ -26,12 +26,18 @@ class SimulationContext:
     simulation_time: List[float] = field(default_factory=lambda: [0.0])
     simulation_time_step: float = 0.0
     num_step: int = 0
+    # Time steps rejected by the error-controlled adaptive time stepping
+    # (IADAPTIME == 4) and recomputed with a finer step.
+    rejected_steps: int = 0
     n_digit_time: int = 0  # digits used when labelling save times
     hydraulic_network: Optional[Any] = None
     qsources: Dict[str, Any] = field(default_factory=dict)
     conductor_contacts: Any = None  # conductor-to-conductor thermal contact matrix
     output_paths: Dict[str, str] = field(default_factory=dict)
     diagnostics: Any = NULL_DIAGNOSTICS
+    # Rollback of rejected time steps (ports.state_snapshot); without it
+    # the adaptive time stepping never rejects a step.
+    state_snapshot: Optional[Any] = None
 
     # -- legacy aliases ---------------------------------------------------
     @property

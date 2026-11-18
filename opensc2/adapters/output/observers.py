@@ -134,5 +134,12 @@ class ConsoleProgressObserver(NullObserver):
             f"{simulation.simulation_time[-1]/simulation.transient_input['TEND']*100:5.2f} %"
         )
 
+    def on_step_rejected(self, simulation, error_ratio, tolerance):
+        print(
+            f"Time step {simulation.simulation_time_step:.6e} s rejected "
+            f"(local truncation error ratio {error_ratio:.3e} > tolerance "
+            f"{tolerance:.1e}); recomputing with a finer time step.\n"
+        )
+
     def on_transient_end(self, simulation):
         print("End simulation called " + simulation.transient_input["SIMULATION"] + "\n")

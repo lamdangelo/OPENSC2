@@ -31,6 +31,12 @@ class SimulationObserver(Protocol):
     # -- time loop ---------------------------------------------------------
     def on_step_started(self, simulation) -> None: ...
 
+    def on_step_rejected(self, simulation, error_ratio, tolerance) -> None:
+        """The step just solved violated the time-stepping tolerance; the
+        state has been rolled back and the step is recomputed with a finer
+        time step."""
+        ...
+
     def after_conductor_step(self, simulation, conductor) -> None: ...
 
     def on_autosave(self, simulation) -> None: ...
@@ -54,6 +60,7 @@ class NullObserver:
     def on_network_built(self, simulation): pass
     def on_transient_start(self, simulation, conductor): pass
     def on_step_started(self, simulation): pass
+    def on_step_rejected(self, simulation, error_ratio, tolerance): pass
     def after_conductor_step(self, simulation, conductor): pass
     def on_autosave(self, simulation): pass
     def on_transient_end(self, simulation): pass

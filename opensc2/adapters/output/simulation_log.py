@@ -451,6 +451,7 @@ def format_log(simulation, per_conductor, cpu_seconds, wall_seconds,
         f"CPU time                : {cpu_seconds:.2f} s",
         f"Wall-clock time         : {wall_seconds:.2f} s",
         f"Total time steps        : {simulation.num_step}",
+        f"Rejected time steps     : {getattr(simulation, 'rejected_steps', 0)}",
         (
             f"Transient               : 0.0 s -> {simulation.simulation_time[-1]:.6g} s"
             f"   (requested TEND = {transient_input['TEND']:.6g} s)"

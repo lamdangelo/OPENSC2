@@ -27,6 +27,7 @@ from opensc2.adapters.input import open_input_source
 from opensc2.adapters.input.conductor_loader import load_conductor_definition
 from opensc2.adapters.input.environment_loader import load_environment
 from opensc2.adapters.output.checkpoint import restore_from_checkpoint
+from opensc2.adapters.output.checkpoint import InMemoryStateSnapshot
 from opensc2.adapters.output.diagnostics_npz import NpzDiagnosticsSink
 from opensc2.adapters.output.observers import ConsoleProgressObserver, OutputObserver
 from opensc2.adapters.output.simulation_log import SimulationSummary
@@ -110,6 +111,8 @@ class Simulation:
             # Where the solvers drop state dumps when a step turns non-finite
             # (ports.diagnostics): npz files in the working directory.
             diagnostics=NpzDiagnosticsSink(),
+            # Rollback of time steps rejected by the adaptive time stepping.
+            state_snapshot=InMemoryStateSnapshot(),
             n_digit_time=significant_time_digits(transient_settings["STPMIN"]),
         )
         # Property aliases of the coolant (kept as attribute for callers;
@@ -129,6 +132,7 @@ class Simulation:
     simulation_time = _context_property("simulation_time")
     simulation_time_step = _context_property("simulation_time_step")
     num_step = _context_property("num_step")
+    rejected_steps = _context_property("rejected_steps")
     n_digit_time = _context_property("n_digit_time")
     hydraulic_network = _context_property("hydraulic_network")
     dict_qsource = _context_property("qsources")

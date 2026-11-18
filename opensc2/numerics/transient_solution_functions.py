@@ -79,12 +79,50 @@ FIELD_MAGNITUDE_FLOORS = {
     "temperature": 1.0,  # K
 }
 # Safety factor and growth/shrink clamps of the adaptive controller
-# (IADAPTIME == 4). The step is never rejected and redone (a state rollback
-# is not possible in the current architecture), so growth is kept moderate
-# and the safety factor conservative.
+# (IADAPTIME == 4). A step whose error measure exceeds the tolerance is
+# rejected by the transient loop and recomputed with the finer step of
+# reduced_time_step_after_rejection (application.transient_loop).
 ADAPTIVE_SAFETY_FACTOR = 0.9
 ADAPTIVE_MAX_GROWTH = 1.5
 ADAPTIVE_MAX_SHRINK = 0.25
+# Default tolerance on the relative local truncation error (TOLTIME).
+DEFAULT_TIME_TOLERANCE = 1.0e-3
+
+
+def time_step_tolerance(transient_input) -> float:
+    """Tolerance on the relative local truncation error (TOLTIME)."""
+    return float(transient_input.get("TOLTIME", DEFAULT_TIME_TOLERANCE))
+
+
+def step_violates_tolerance(conductor, transient_input) -> bool:
+    """True when the step just solved must be rejected: its local truncation
+    error ratio exceeds the tolerance and the step can still be refined (a
+    step already at STPMIN is accepted, as is a step without an estimate).
+    """
+    error_ratio = conductor.time_state.local_truncation_error_ratio
+    if error_ratio is None:
+        return False
+    return bool(
+        error_ratio > time_step_tolerance(transient_input)
+        and conductor.time_state.time_step
+        > transient_input["STPMIN"] * (1.0 + 1.0e-12)
+    )
+
+
+def reduced_time_step_after_rejection(
+    rejected_time_step: float, error_ratio: float, transient_input
+) -> float:
+    """Finer time step with which a rejected step is recomputed: the step
+    controller dt * safety * (tol / err)^(1/2) of get_time_step applied to
+    the rejected step and its own error ratio, limited to the maximum
+    shrink per attempt and to STPMIN from below. Since err > tol the result
+    is always smaller than the rejected step, so the event-time and TEND
+    limits already applied to the rejected step remain satisfied."""
+    shrink_factor = ADAPTIVE_SAFETY_FACTOR * np.sqrt(
+        time_step_tolerance(transient_input) / error_ratio
+    )
+    shrink_factor = max(shrink_factor, ADAPTIVE_MAX_SHRINK)
+    return max(rejected_time_step * shrink_factor, transient_input["STPMIN"])
 
 def get_time_step(conductor, transient_input, num_step, report=print):
 
@@ -125,7 +163,7 @@ def get_time_step(conductor, transient_input, num_step, report=print):
             # the user tolerance TOLTIME with the standard step controller
             # dt_new = dt * safety * (tol / err)^(1/2), the exponent matching
             # the dt^2 scaling of the curvature-based estimate.
-            tolerance = float(transient_input.get("TOLTIME", 1.0e-3))
+            tolerance = time_step_tolerance(transient_input)
             error_ratio = conductor.time_state.local_truncation_error_ratio
             if error_ratio is not None and error_ratio > 0.0:
                 growth_factor = ADAPTIVE_SAFETY_FACTOR * np.sqrt(

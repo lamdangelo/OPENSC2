@@ -174,6 +174,51 @@ def _collect_network_state(state: dict, network) -> None:
         )
 
 
+class InMemoryStateSnapshot:
+    """In-memory copy of the evolving simulation state, used by the transient
+    loop to roll a rejected time step back (ports.state_snapshot).
+
+    The snapshot holds exactly the quantities of a checkpoint (conductors
+    and hydraulic network), so a rolled-back step restarts from the same
+    state a restarted run would; the clock and the step counters of the
+    simulation itself are handled by the transient loop.
+    """
+
+    @staticmethod
+    def capture(simulation) -> dict:
+        state: dict = {}
+        for conductor in simulation.list_of_Conductors:
+            _collect_conductor_state(state, conductor)
+        if simulation.hydraulic_network is not None:
+            _collect_network_state(state, simulation.hydraulic_network)
+        # _put stores views of the live arrays; the snapshot must not alias
+        # the state the rejected step is about to overwrite.
+        return {key: np.array(value, copy=True) for key, value in state.items()}
+
+    @staticmethod
+    def restore(simulation, state: dict) -> None:
+        # Restore from a private copy: some quantities are handed over by
+        # reference, and the same snapshot may be restored more than once.
+        fresh = {key: value.copy() for key, value in state.items()}
+        for conductor in simulation.list_of_Conductors:
+            _restore_conductor_state(fresh, conductor)
+            prefix = f"conductor/{conductor.identifier}"
+            for s_comp in conductor.inventory.solids.collection:
+                # Optional caches created during the rejected step (absent
+                # from the snapshot) are removed again; the components test
+                # for them with hasattr.
+                solid_prefix = f"{prefix}/solid/{s_comp.identifier}"
+                for name in _FIELD_RATE_ATTRIBUTES:
+                    if f"{solid_prefix}{name}" not in fresh and hasattr(s_comp, name):
+                        delattr(s_comp, name)
+                if f"{solid_prefix}/coupling_magnetisation" not in fresh and hasattr(
+                    s_comp, _COUPLING_MAGNETISATION_ATTRIBUTE
+                ):
+                    delattr(s_comp, _COUPLING_MAGNETISATION_ATTRIBUTE)
+        if simulation.hydraulic_network is not None:
+            _restore_network_state(fresh, simulation.hydraulic_network)
+
+
 def write_checkpoint(simulation) -> Path:
     """Write a checkpoint of the current simulation state and prune old ones.
 
@@ -189,6 +234,9 @@ def write_checkpoint(simulation) -> Path:
         "manifest/step": np.asarray(simulation.num_step),
         "manifest/time": np.asarray(simulation.simulation_time[-1]),
         "manifest/tend": np.asarray(simulation.transient_input["TEND"]),
+        "manifest/rejected_steps": np.asarray(
+            getattr(simulation, "rejected_steps", 0)
+        ),
     }
     for conductor in simulation.list_of_Conductors:
         _collect_conductor_state(state, conductor)
@@ -380,6 +428,8 @@ def restore_from_checkpoint(simulation) -> float:
             )
         checkpoint_time = _get(archive, "manifest/time")
         simulation.num_step = _get(archive, "manifest/step")
+        # Absent in checkpoints written before step rejection existed.
+        simulation.rejected_steps = _get(archive, "manifest/rejected_steps", 0)
         simulation.simulation_time = [checkpoint_time]
         for conductor in simulation.list_of_Conductors:
             _restore_conductor_state(archive, conductor)
