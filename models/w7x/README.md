@@ -48,7 +48,10 @@ hydraulic double layers of the coil (144.5-164.5 m each, 14000 elements
 each). The magnetic field along every double layer (`external_bfield.csv`)
 is the coil self-field at 17.6 kA and scales with the coil current. The
 transverse heat conduction through the turn and layer insulation is
-described by the patch tables `transverse_CONDUCTOR_*.csv`: every contact
+described by the `winding_pack` section of `simulation.yaml` (six double
+layers of 2 x 9 turns, the second layer wound back over the first), from
+which OPENSC2 generates the turn-to-turn, layer-to-layer and double-layer
+contacts on the outer insulation shells `Z_JACKET2_D*`: every contact
 is a glass-epoxy layer with the shape factor 26.67 (jacket width 16 mm over
 0.6 mm, two half layers of the 0.6 mm turn insulation) and conducts
 according to the glass-epoxy conductivity correlation of OPENSC2
@@ -99,7 +102,8 @@ The variants:
   `common/tools/build_bfield_rotation_models.py`, which also draws the field
   along the double layers into the model directory.
 * `wp_model_insulation_conductance_0.5x`, `_2x`: the shape factor of the
-  transverse patches (13.33 and 53.33 instead of 26.67) and the
+  transverse contacts (`multiplier: 0.5` and `2.0` in the `winding_pack`
+  section, i.e. 13.33 and 53.33 instead of 26.67) and the
   jacket-to-insulation contact resistance (0.004226 and 0.0010565 instead
   of 0.002113 m²K/W) are scaled together.
 * `wp_model_increased_resistance_2x`, `_10x`, `_100x`: the quadratic
