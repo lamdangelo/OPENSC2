@@ -57,7 +57,7 @@ Users can benefit from several test cases to check the software functionalities:
 To run a simulation with one of the above test cases, download the repository and install the requirements (more informations in section [Install requirements](user-content-intall-requirements)). After that, you have two possibilities to run the software: 
 
 1. **GUI mode**: You can run `python -m opensc2.simulation_starter` and from the GUI you can navigate through the folder three until you enter directory _TDD_examples_ and then select one of the three folders contained with pre-compiled inpuput files. In the GUI window select **Add solution path** to select where to save the results (by default they are all collected in the directory _Simulation_results_, that is automatically created if does not already exist). User can create a new folder in this directory or open an existing one: the output (both .tsv files and .eps figures) will be saved in this folder.
-2. **Headless mode**: You can run the headless driver Python scripts in the respective folders of the test examples, run `python -m opensc2.drivers.cli <model_directory>` (or the `opensc2 <model_directory>` command installed with the package), or in general run these few line of codes:
+2. **Headless mode**: You can run the headless driver Python scripts in the respective folders of the test examples, use the command-line interface `opensc2 <model_directory>` (see [Command-line interface](#command-line-interface)), or in general run these few line of codes:
 
 ```
     from opensc2.simulation import Simulation
@@ -66,6 +66,26 @@ To run a simulation with one of the above test cases, download the repository an
     simulation = Simulation(input_directory)
     simulation.run()
 ```
+
+### Command-line interface
+
+Installing the package (see [Install requirements](#install-requirements)) also installs the command `opensc2`. It takes one argument, the path to a model directory, and runs the model found there:
+
+    opensc2 <model_directory>
+
+A model directory is a folder that holds the input files of one simulation, either in the YAML format (`simulation.yaml` and the files it refers to) or as the legacy Excel workbooks. If both are present, the YAML files are used.
+
+As a minimal example, the first test case is run from the repository root with:
+
+    opensc2 TDD_examples/CASE_1_ITER_like_LTS
+
+The path may be relative or absolute. The results (`.tsv` files and figures) are written to the folder `simulation_results` inside the model directory, together with a read-only copy of the input files. The run is headless: figures are saved to file and no window is opened.
+
+If the command `opensc2` is not on your path, for example because the virtual environment is not activated, the same run is started with:
+
+    python -m opensc2.drivers.cli TDD_examples/CASE_1_ITER_like_LTS
+
+`opensc2 --help` prints the usage. The command runs the model exactly as the input files define it. A model that needs additional Python code during the run, for example a time-dependent boundary schedule passed as `step_callback`, is run from its own driver script instead.
 
 
 ### Install requirements
@@ -103,6 +123,14 @@ The development team apologizes for the inconvenience and is committed to fixing
 
 The developing team wish to receive help form the users in the definition and test of new test cases, in the benchmark against other established software, in the inclusion of other functionalities.
 To contribute please refer to [contribution](CONTRIBUTION.md).
+
+### Working with Claude Code
+
+The repository is set up for development with [Claude Code](https://claude.com/claude-code):
+
+- **Conventions** (layered architecture, SI units, docstrings, opt-in physics options that leave existing results bit-identical) and the layout of the package are described in [CLAUDE.md](CLAUDE.md), which Claude Code reads at the start of every session. They apply to contributions written without Claude Code as well.
+- **New features and behaviour changes** go through the skill `/feature <description>` in [.claude/skills/feature](.claude/skills/feature). It writes a plan and a specification, has the `test-writer` agent write the tests from the specification before any implementation exists, implements the feature, and has the `code-reviewer` agent review the result. The agents are defined in [.claude/agents](.claude/agents).
+- **Tests** come first: closed-form and limiting cases, conservation checks, convergence orders for discretised quantities, and regression data only where no closed form exists.
 
 ## Code of Conduct
 
