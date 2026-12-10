@@ -5,7 +5,21 @@ All notable changes to OPENSC² are documented in this file. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
-...
+
+### Changed
+
+- CoolProp 8.1 or newer is now required (`CoolProp>=8.1`, previously
+  `>=6.6`). CoolProp 8 changed the nitrogen viscosity and thermal
+  conductivity (0.2 to 1.2 % lower viscosity and about 1.1 % lower liquid
+  conductivity than 7.2.0 at the sampled states); density, heat capacity and
+  enthalpy agree to 1e-7 relative, and helium and hydrogen are unchanged.
+  Results of nitrogen-cooled models computed with CoolProp 7 do not
+  reproduce exactly.
+- The reference data of the CASE_3 regression test (nitrogen-cooled HVDC
+  cable) was regenerated with CoolProp 8.1.0 for this reason. The largest
+  change is in the nitrogen channel (Reynolds number, 4e-2 of the column
+  scale); the helium channel temperature changes by 1.5e-5. CASE_1 and
+  CASE_2 are unaffected.
 
 ## [2.1.0] - 2026-12-10
 

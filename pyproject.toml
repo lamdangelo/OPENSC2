@@ -23,7 +23,7 @@ dependencies = [
 "Pillow>=10.0",
 
 # Thermodynamics / engineering
-"CoolProp>=6.6",
+"CoolProp>=8.1",
 
 # Excel / YAML input support
 "openpyxl>=3.1",
