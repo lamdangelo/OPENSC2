@@ -302,9 +302,13 @@ analysis/sensitivity/runs/
 # Formulation verification suite outputs (regenerable: driver.py + make_plots.py)
 /results/
 /figures/
+results_isothermal_node_model/
+results_revised_node_tangent_cp/
+studies/
 
 # paper draft build files (studies/mesh_resolution/paper)
 *.fdb_latexmk
 *.fls
 *.out
 studies/mesh_resolution/paper/build.log
+docs/paper
