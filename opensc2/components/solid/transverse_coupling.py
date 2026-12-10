@@ -114,7 +114,9 @@ def partner_index(conductors: Iterable) -> dict:
     return partners
 
 
-def build_boundary_patches(rows: Iterable, coordinates: np.ndarray) -> list:
+def build_boundary_patches(
+    rows: Iterable, coordinates: np.ndarray, tolerance: float = 0.0
+) -> list:
     """Map the BOUNDARY rows of one component onto its node coordinates.
 
     Each patch dict holds the local node ``indices`` in [x_low, x_high], the
@@ -124,12 +126,18 @@ def build_boundary_patches(rows: Iterable, coordinates: np.ndarray) -> list:
     ``boundary_temperature``.
     Rows that cover no local node are dropped; rows that are not BOUNDARY
     rows are ignored (they belong to a :class:`TransversePair`).
+
+    ``tolerance`` (m) widens the interval at both ends, so that a node on an
+    interval end is selected whatever the round-off of the two positions.
+    The default 0 is the exact comparison used for patch files.
     """
     patches = []
     for row in rows:
         if not row.is_boundary:
             continue
-        mask = (coordinates >= row.x_low) & (coordinates <= row.x_high)
+        mask = (coordinates >= row.x_low - tolerance) & (
+            coordinates <= row.x_high + tolerance
+        )
         if not mask.any():
             continue
         patches.append(

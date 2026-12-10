@@ -182,6 +182,7 @@ class Simulation:
             self.input_source.conductor_coupling_dataframe(),
             self.observers,
             observer_target=self,
+            winding_pack=self.input_source.winding_pack(),
         )
 
     def conductor_initialization(self):

@@ -56,6 +56,7 @@ def run_transient(
     # conductors into lockstep time stepping.
     transverse_coupling_declared = any(
         getattr(solid.operations, "transverse_coupling_file", "")
+        or getattr(solid, "transverse_coupling_rows", ())
         for conductor in conductors
         for solid in conductor.inventory.solids.collection
     )

@@ -10,9 +10,15 @@ from typing import Callable, Optional
 import numpy as np
 
 from opensc2.components.solid.transverse_coupling import (
+    POSITION_TOLERANCE,
     build_boundary_patches,
     build_transverse_exchange,
     partner_index,
+)
+from opensc2.components.solid.winding_pack import (
+    parse_winding_pack,
+    resolve_contact_components,
+    winding_pack_rows,
 )
 from opensc2.conductor.conductor import Conductor
 from opensc2.conductor.conductor_definition import ConductorDefinition
@@ -30,37 +36,96 @@ def instantiate_conductors(
     conductor_contacts,
     observers,
     observer_target=None,
+    winding_pack=None,
 ) -> None:
-    """Build every conductor from its definition and wire its geometry."""
+    """Build every conductor from its definition and wire its geometry.
+    ``winding_pack`` is the raw ``winding_pack:`` section of the deck (or
+    None), see :func:`wire_transverse_coupling`."""
     target = ctx if observer_target is None else observer_target
     for counter in range(1, 1 + conductor_count):
         conductor = Conductor(load_definition(counter))
         conductor.initialize_with_simulation(ctx)
         ctx.conductors.append(conductor)
     ctx.conductor_contacts = conductor_contacts
-    ctx.transverse_exchange = wire_transverse_coupling(ctx.conductors)
+    ctx.transverse_exchange = wire_transverse_coupling(ctx.conductors, winding_pack)
     for conductor in ctx.conductors:
         observers.on_conductor_created(target, conductor)
 
 
-def wire_transverse_coupling(conductors):
+def generate_winding_pack_rows(conductors, winding_pack) -> dict:
+    """Transverse coupling rows of the raw ``winding_pack`` section,
+    {(conductor identifier, component identifier): rows}, for the meshed
+    ``conductors`` (components.solid.winding_pack). The length of a
+    conductor is the extent of its mesh node coordinates (m); the contact
+    component is looked up among its solid components.
+
+    Raises:
+        ValueError: if the section is invalid, names a conductor that does
+            not exist, or its contact component cannot be resolved.
+    """
+    pack = parse_winding_pack(winding_pack)
+    components = {
+        conductor.identifier: [
+            solid.identifier for solid in conductor.inventory.solids.collection
+        ]
+        for conductor in conductors
+    }
+    lengths = {
+        conductor.identifier: float(np.ptp(conductor.mesh.node_coordinates))
+        for conductor in conductors
+    }
+    return winding_pack_rows(
+        pack, lengths, resolve_contact_components(pack, components)
+    )
+
+
+def wire_transverse_coupling(conductors, winding_pack=None):
     """Resolve the transverse insulation-coupling rows of every solid
     component against the meshes of all conductors (cross-conductor wiring;
     needs every conductor instantiated and meshed).
 
-    BOUNDARY rows become the nodal ``transverse_patches`` of their
-    component; all other rows are matched into the pairs of the returned
-    components.solid.transverse_coupling.TransverseExchange."""
+    The rows of a component come from its ``transverse_coupling_file`` or,
+    for the contact components of the optional ``winding_pack`` (raw
+    section of the deck), from :func:`generate_winding_pack_rows`; the
+    generated rows replace the (empty) ``transverse_coupling_rows`` of the
+    component. BOUNDARY rows become the nodal ``transverse_patches`` of
+    their component; all other rows are matched into the pairs of the
+    returned components.solid.transverse_coupling.TransverseExchange.
+
+    Raises:
+        ValueError: see :func:`generate_winding_pack_rows`; also if a
+            contact component of the pack has a ``transverse_coupling_file``
+            (its contacts would be defined twice).
+    """
     partners = partner_index(conductors)
+    generated = (
+        generate_winding_pack_rows(conductors, winding_pack)
+        if winding_pack is not None
+        else {}
+    )
     rows_by_owner = {}
     for conductor in conductors:
         for solid in conductor.inventory.solids.collection:
+            owner = (conductor.identifier, solid.identifier)
+            if owner in generated:
+                if solid.operations.transverse_coupling_file:
+                    raise ValueError(
+                        f"winding_pack: {owner[0]}/{owner[1]} is a contact "
+                        "component of the winding pack and also has the "
+                        "transverse_coupling_file "
+                        f"{solid.operations.transverse_coupling_file!r}; "
+                        "use one of the two"
+                    )
+                solid.transverse_coupling_rows = generated[owner]
+            # Generated interval ends are computed turn boundaries: match
+            # them to the nodes within the position tolerance. Patch files
+            # keep the exact comparison.
             solid.transverse_patches = build_boundary_patches(
-                solid.transverse_coupling_rows, conductor.mesh.node_coordinates
+                solid.transverse_coupling_rows,
+                conductor.mesh.node_coordinates,
+                tolerance=POSITION_TOLERANCE if owner in generated else 0.0,
             )
-            rows_by_owner[(conductor.identifier, solid.identifier)] = (
-                solid.transverse_coupling_rows
-            )
+            rows_by_owner[owner] = solid.transverse_coupling_rows
     return build_transverse_exchange(rows_by_owner, partners)
 
 

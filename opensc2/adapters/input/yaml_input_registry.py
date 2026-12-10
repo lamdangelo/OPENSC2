@@ -221,6 +221,18 @@ class YamlInputRegistry:
         counterpart, so no key translation is involved."""
         return self.document.get("hydraulic_network")
 
+    def winding_pack(self) -> Optional[Dict[str, Any]]:
+        """Raw mapping of the optional top-level ``winding_pack:`` section
+        (parsed by components.solid.winding_pack), or None. A YAML-only
+        section with no legacy workbook counterpart."""
+        if "winding_pack" in self.document and self.document["winding_pack"] is None:
+            # An empty section would otherwise switch the contacts off
+            # silently.
+            raise ValueError(
+                "winding_pack: the section is empty; fill it or remove the key"
+            )
+        return self.document.get("winding_pack")
+
     @property
     def conductor_count(self) -> int:
         return len(self.conductor_documents)

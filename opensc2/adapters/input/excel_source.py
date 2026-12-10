@@ -85,6 +85,9 @@ class ExcelInputSource:
     def hydraulic_network(self) -> Optional[Dict[str, Any]]:
         return None  # YAML-only feature
 
+    def winding_pack(self) -> Optional[Dict[str, Any]]:
+        return None  # YAML-only feature
+
     @property
     def conductor_count(self) -> int:
         return int(self._definition_sheets[0].cell(row=1, column=2).value)

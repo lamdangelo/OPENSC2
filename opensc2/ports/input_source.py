@@ -24,6 +24,11 @@ class InputSource(Protocol):
         """Raw ``hydraulic_network:`` mapping, or None when absent."""
         ...
 
+    def winding_pack(self) -> Optional[Dict[str, Any]]:
+        """Raw ``winding_pack:`` mapping (parsed by
+        components.solid.winding_pack), or None when absent."""
+        ...
+
     @property
     def conductor_count(self) -> int: ...
 

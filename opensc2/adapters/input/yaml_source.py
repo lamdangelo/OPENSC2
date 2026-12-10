@@ -23,6 +23,9 @@ class YamlInputSource:
     def hydraulic_network(self) -> Optional[Dict[str, Any]]:
         return self.registry.hydraulic_network()
 
+    def winding_pack(self) -> Optional[Dict[str, Any]]:
+        return self.registry.winding_pack()
+
     @property
     def conductor_count(self) -> int:
         return self.registry.conductor_count

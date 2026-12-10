@@ -244,6 +244,7 @@ def detect_features(conductor):
         ),
         "transversal thermal coupling": any(
             getattr(c.operations, "transverse_coupling_file", "") != ""
+            or bool(getattr(c, "transverse_coupling_rows", ()))
             for c in solids
         ),
         "B ~ I scaling": any(
