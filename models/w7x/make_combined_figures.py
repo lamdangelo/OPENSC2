@@ -5,11 +5,17 @@ c) no hydraulic network (bottom left), d) no transverse heat conduction
 (bottom right); one legend at the bottom of the figure; the per-run style
 rules otherwise (units in round brackets, "event time (s)", fonts 1.25 x the
 matplotlib default; panel titles centred, another 1.25 x larger; a gap
-between the rows). The panels reuse the axis-level drawing functions of
+between the rows). Within a figure all panels share the y-axis of the panel
+that reaches highest. The panels reuse the axis-level drawing functions of
 ``common/publication_figures.py``.
 
-All four runs must have been executed (run_model.py of each model); the
-figures are written to ``publication-ready/`` next to this script.
+The full-feature run is wp_model_throttled_outlets. A further 1 x 2 figure
+compares the winding pressures of wp_model_full_open_outlets ("Open
+outlets") and wp_model_throttled_outlets ("Throttled outlets"), as EPS and
+PNG.
+
+All runs must have been executed (run_model.py of each model); the
+figures are written to ``combined_figures/`` next to this script.
 
 Usage (from models/w7x):
     ../../.venv/bin/python make_combined_figures.py
@@ -30,11 +36,11 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 STUDY = Path(__file__).resolve().parent
-OUTPUT = STUDY / "publication-ready"
+OUTPUT = STUDY / "combined_figures"
 
 # (directory, panel title).
 VARIANTS = (
-    ("wp_model_full", "a) full-feature run"),
+    ("wp_model_throttled_outlets", "a) full-feature run"),
     ("wp_model_no_induced_losses", "b) no induced losses"),
     ("wp_model_no_network", "c) no hydraulic network"),
     ("wp_model_no_transv", "d) no transverse heat conduction"),
@@ -115,6 +121,14 @@ def combined_figure(stem: str, draw, ncol: int, height_scale: float = 1.0,
                 if label not in labels:
                     handles.append(handle)
                     labels.append(label)
+    # Common y-axis: every panel takes the limits of the panel that reaches
+    # highest, so the four variants can be compared at a glance.
+    highest = max(axes.flat, key=lambda axis: axis.get_ylim()[1])
+    limits = highest.get_ylim()
+    ticks = highest.get_yticks()
+    for axis in axes.flat:
+        axis.set_yticks(ticks)
+        axis.set_ylim(limits)
     if legend_key is not None:
         order = sorted(range(len(labels)), key=lambda i: legend_key(labels[i]))
         handles = [handles[i] for i in order]
@@ -130,7 +144,8 @@ def combined_figure(stem: str, draw, ncol: int, height_scale: float = 1.0,
 
 
 def detection_voltage(axis, run, name):
-    return pf.draw_detection_voltage(axis, run.log, run.log_time, smoothed=True)
+    return pf.draw_detection_voltage(axis, run.log, run.log_time, smoothed=True,
+                                     raw_background=True)
 
 
 def strand_hotspots(axis, run, name):
@@ -174,6 +189,43 @@ def strand_profiles(axis, run, name):
           f"saved {saved:+.2f} s")
 
 
+# Outlet-restriction comparison: (directory, panel title).
+OUTLET_VARIANTS = (
+    ("wp_model_full_open_outlets", "Open outlets"),
+    ("wp_model_throttled_outlets", "Throttled outlets"),
+)
+
+
+def outlet_variants_winding_pressures() -> list[Path]:
+    """1 x 2 panels: winding pressures (supply, filter node, return manifold
+    vs PT2111 / PT2115Bis) with open and with throttled outlets, up to the
+    end of the shorter run; common y-axis, one legend; written as EPS and
+    PNG."""
+    runs = [RunData(name) for name, _ in OUTLET_VARIANTS]
+    window = (pf.WINDING_PRESSURE_WINDOW[0],
+              float(min(run.model_time[-1] for run in runs)))
+    figure, axes = plt.subplots(
+        1, 2, figsize=(2 * PANEL_SIZE[0], PANEL_SIZE[1] * 1.15),
+        sharey=True, constrained_layout=True,
+    )
+    for (_, title), run, axis in zip(OUTLET_VARIANTS, runs, axes):
+        pf.draw_winding_pressures(axis, run.network, run.model_time, window)
+        axis.set_title(title, fontsize=TITLE_FONT, loc="center")
+        axis.tick_params(labelleft=True)
+    handles, labels = axes[0].get_legend_handles_labels()
+    figure.legend(handles, labels, loc="outside lower center", ncol=3,
+                  fontsize=LEGEND_FONT, frameon=True)
+    OUTPUT.mkdir(exist_ok=True)
+    targets = []
+    for suffix in ("eps", "png"):
+        target = OUTPUT / f"outlet_variants_winding_pressures.{suffix}"
+        figure.savefig(target, format=suffix, dpi=300)
+        print(f"[figure] {target}")
+        targets.append(target)
+    plt.close(figure)
+    return targets
+
+
 def main(argv=None) -> None:
     global STUDY, OUTPUT, VARIANTS, PROFILE_DIRECTORIES
     parser = argparse.ArgumentParser(description=__doc__)
@@ -188,7 +240,7 @@ def main(argv=None) -> None:
     parser.add_argument("--output-dir", type=Path, default=None)
     arguments = parser.parse_args(argv)
     STUDY = Path(arguments.root).resolve()
-    OUTPUT = arguments.output_dir or (Path(__file__).resolve().parent / "publication-ready")
+    OUTPUT = arguments.output_dir or (Path(__file__).resolve().parent / "combined_figures")
     if arguments.dirs is not None:
         VARIANTS = tuple(
             (name, title) for name, (_, title) in zip(arguments.dirs, VARIANTS)
@@ -199,12 +251,13 @@ def main(argv=None) -> None:
 
     plt.rcParams["font.size"] = pf.BASE_FONT
     combined_figure("combined_detection_voltage_smoothed", detection_voltage,
-                    ncol=7)
+                    ncol=4)
     combined_figure("combined_strand_hotspot_all_dl", strand_hotspots, ncol=6)
     combined_figure("combined_outlet_temperatures_cea_groups_2-4",
                     outlet_groups_234, ncol=3, legend_key=outlet_legend_key)
     combined_figure("combined_strand_temperature_profiles_2.0s",
                     strand_profiles, ncol=6)
+    outlet_variants_winding_pressures()
 
 
 if __name__ == "__main__":

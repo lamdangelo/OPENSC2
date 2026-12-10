@@ -8,7 +8,10 @@ six-double-layer model:
   with event re-anchoring: before the model detects a quench the
   schedule is clamped at measured time -2 s, afterwards the measured
   event window is replayed anchored to the MODEL detection (the real
-  detection sits at +0.461 s);
+  detection sits at +0.461 s); a model that has not detected at the clamp
+  sees the supply temperature (not the pressure) rise further at the rate
+  of the last measured staircase step until it detects, and the excess
+  reached at the detection is kept as an offset of the replayed window;
 * the quench is detected when the resistive voltage of any double layer
   reaches 0.5 V; 0.184 s later the coil current is switched to the
   measured IAL-C1 dump waveform;
@@ -22,6 +25,18 @@ The induced-loss source terms are configured at start-up: with
 ``induced_losses=True`` every strand's coupling-loss coefficient n*tau is
 set to ``coupling_tau``; with ``induced_losses=False`` coupling, eddy and
 hysteresis losses are zeroed on every strand and jacket.
+
+Two options serve the reruns with the revised network model:
+
+* ``prescribe_inlet_temperature`` (models without hydraulic network): the
+  inlet temperature boundary condition of every channel follows the
+  measured TT2113C trace with the same event re-anchoring as the supply
+  reservoir of the network models, so the quench is triggered by the
+  measured inlet-temperature staircase instead of a heat impulse;
+* ``event_snapshot_times``: event times (s, measured-time convention) at
+  which a spatial snapshot is saved; they are scheduled at the model
+  detection, so the snapshots sit at the requested event time whatever the
+  detection time of the run is.
 """
 
 from __future__ import annotations
@@ -39,6 +54,7 @@ from .constants import (
     EVENT_WINDOW_START,
     MEASURED_DETECTION_TIME,
     POST_DISCHARGE_DURATION,
+    PRE_DETECTION_TEMPERATURE_RAMP_RATE,
     SIMULATION_START_MEASURED_TIME,
 )
 
@@ -50,12 +66,16 @@ class QuenchTestController:
     def __init__(self, model_directory: Path, apply_schedules: bool = True,
                  post_discharge_duration: float = POST_DISCHARGE_DURATION,
                  induced_losses: bool = True,
-                 coupling_tau: float = 58e-3):
+                 coupling_tau: float = 58e-3,
+                 prescribe_inlet_temperature: bool = False,
+                 event_snapshot_times: tuple = ()):
         self.model_directory = Path(model_directory)
         self.apply_schedules = apply_schedules
         self.post_discharge_duration = post_discharge_duration
         self.induced_losses = induced_losses
         self.coupling_tau = coupling_tau
+        self.prescribe_inlet_temperature = prescribe_inlet_temperature
+        self.event_snapshot_times = tuple(event_snapshot_times)
         # True spatial hot-spot evolution (max over ALL mesh nodes, per
         # DL and solid kind), logged every step: the Output *_te.tsv
         # probes only sample a few fixed z-stations and under-read the
@@ -71,18 +91,27 @@ class QuenchTestController:
 
         if apply_schedules:
             self.supply_pressure = self._interpolant("PT2111_ai", "PT2111", BAR)
+        if apply_schedules or prescribe_inlet_temperature:
             self.supply_temperature = self._interpolant(
-                "TT2113C_ai", "TT2113C", 1.0
+                "TT2113C_ai", "TT2113C", 1.0,
+                ramp_rate=PRE_DETECTION_TEMPERATURE_RAMP_RATE,
             )
         self.template_time, self.template_current = (
             md.discharge_current_template()
         )
 
     def _interpolant(self, slow_sensor: str, event_sensor: str,
-                     scale: float):
+                     scale: float, ramp_rate: float = 0.0):
+        """Schedule of a measured supply quantity over simulation time.
+
+        ``ramp_rate`` (units of the quantity per second) continues the rise
+        past the pre-detection clamp until the model detects.
+        """
         measured_time, value = md.merged_schedule(
             slow_sensor, event_sensor, scale=scale, window=(-1.4e3, 9.0)
         )
+
+        clamp_time = EVENT_WINDOW_START - SIMULATION_START_MEASURED_TIME
 
         def evaluate(simulation_time: float) -> float:
             if self.detection_time is None:
@@ -90,17 +119,25 @@ class QuenchTestController:
                     simulation_time + SIMULATION_START_MEASURED_TIME,
                     EVENT_WINDOW_START,
                 )
+                ramp_duration = simulation_time - clamp_time
             else:
                 query = MEASURED_DETECTION_TIME + (
                     simulation_time - self.detection_time
                 )
-            return float(np.interp(query, measured_time, value))
+                ramp_duration = self.detection_time - clamp_time
+            excess = ramp_rate * max(ramp_duration, 0.0)
+            return float(np.interp(query, measured_time, value)) + excess
 
         return evaluate
 
     def _initialize(self, simulation):
         self.double_layer_conductors = {}
         self.strands = []
+        self.channels = [
+            channel
+            for conductor in simulation.list_of_Conductors
+            for channel in conductor.inventory.fluids.collection
+        ]
         for conductor in simulation.list_of_Conductors:
             double_layer = int(conductor.identifier.split("_")[1]) // 100
             self.double_layer_conductors.setdefault(double_layer, []).append(
@@ -155,6 +192,31 @@ class QuenchTestController:
             )
         self.initialized = True
 
+    def schedule_event_snapshots(self, simulation, time_now: float):
+        """Insert the spatial snapshots requested in event time into the
+        save schedule of every conductor (called once, at the detection)."""
+        for event_time in self.event_snapshot_times:
+            target = self.detection_time + event_time - MEASURED_DETECTION_TIME
+            for conductor in simulation.list_of_Conductors:
+                schedule = conductor.save_schedule
+                times = schedule.Space_save
+                index = int(np.searchsorted(times, target))
+                if (
+                    target <= time_now
+                    or target >= times[-1]
+                    or index < schedule.i_save
+                    or np.any(np.abs(times - target) < 2.0e-3)
+                ):
+                    continue
+                schedule.Space_save = np.insert(times, index, target)
+                schedule.num_step_save = np.insert(
+                    schedule.num_step_save, index, 0
+                )
+            print(
+                f"[controller] spatial snapshot scheduled at t = {target:.4f} s "
+                f"(event time {event_time:+.3f} s)"
+            )
+
     def double_layer_voltage(self, double_layer: int) -> float:
         voltage = 0.0
         for conductor in self.double_layer_conductors[double_layer]:
@@ -170,7 +232,7 @@ class QuenchTestController:
         return voltage
 
     def switch_to_discharge(self, time_now: float):
-        from utility_functions.auxiliary_functions import build_interpolator
+        from opensc2.numerics.interpolation import build_interpolator
 
         times = np.concatenate(
             (
@@ -218,6 +280,11 @@ class QuenchTestController:
                 temperature=self.supply_temperature(time_now),
             )
 
+        if self.prescribe_inlet_temperature:
+            inlet_temperature = self.supply_temperature(time_now)
+            for channel in self.channels:
+                channel.coolant.operations.inlet_temperature = inlet_temperature
+
         voltages = {
             double_layer: self.double_layer_voltage(double_layer)
             for double_layer in sorted(self.double_layer_conductors)
@@ -238,6 +305,7 @@ class QuenchTestController:
                     )
                     + ")"
                 )
+                self.schedule_event_snapshots(simulation, time_now)
         elif not self.discharge_started and time_now >= self.discharge_time:
             self.switch_to_discharge(time_now)
 

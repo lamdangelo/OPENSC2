@@ -1,11 +1,11 @@
-"""Figures of the wp_model_no_network run (run run_model.py first).
+"""Figures of the revised_wp_model_no_network run (run run_model.py first).
 
 figures/            hot-spot time evolutions and spatial snapshots
 publication-ready/  detection voltage, strand hot spots, DL flows, DL outlet
                     temperatures, strand and channel-pressure profiles
 
 Usage:
-    .venv/bin/python models/w7x/wp_model_no_network/make_figures.py [--model-dir DIR]
+    .venv/bin/python models/w7x/revised_wp_model_no_network/make_figures.py [--model-dir DIR]
 """
 
 import argparse

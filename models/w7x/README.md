@@ -14,16 +14,28 @@ Please cite the paper when using these models or data.
 
 ## Contents
 
-| directory | model | network | transverse heat conduction | induced losses | quench trigger |
-|---|---|---|---|---|---|
-| `adiabatic_model/` | one W7-X conductor (1D), THEA benchmark case | no | no | no | 2 J heat impulse at 80.0-80.1 m, prescribed current dump |
-| `wp_model_full/` | winding pack, six double layers (DL1-DL6), AAB51 quench test | yes | yes | n·tau = 58 ms, eddy, hysteresis | measured inlet-temperature step (6.18 -> 6.28 K) |
-| `wp_model_no_induced_losses/` | as full | yes | yes | none | as full |
-| `wp_model_no_network/` | as full, channels with imposed pressure drop | no | yes | n·tau = 58 ms, eddy, hysteresis | 2 J heat impulse on DL1 at 66.7 m |
-| `wp_model_no_transv/` | as full | yes | no | n·tau = 58 ms, eddy, hysteresis | as full |
-| `validation_data/aab51/` | AAB51 measurement subset | | | | |
-| `validation_data/thea/` | THEA reference results | | | | |
-| `common/` | shared driver, measurement readers and figure library | | | | |
+The reference model is `wp_model_throttled_outlets`; every other
+winding-pack (WP) model differs from it in the one feature named below.
+
+| directory | difference to the reference |
+|---|---|
+| `wp_model_throttled_outlets/` | **reference**: six double layers (DL1-DL6), hydraulic network with throttled outlets, transverse heat conduction, induced losses (n·tau = 58 ms, eddy, hysteresis) |
+| `wp_model_full_open_outlets/` | outlet valves open (linear 1 Pa s/kg instead of the quadratic throttles) |
+| `wp_model_no_induced_losses/` | no induced losses |
+| `wp_model_no_transv/` | no transverse heat conduction |
+| `wp_model_no_network/` | no hydraulic network: fixed pressures at the channel ends |
+| `wp_model_bfield_rotated/` | magnetic field rotated along the coil contour by 3π/4 |
+| `wp_model_insulation_conductance_0.5x/`, `..._2x/` | conductance across the turn insulation scaled by 0.5 and 2 |
+| `wp_model_increased_resistance_2x/`, `..._10x/`, `..._100x/` | quadratic resistance of the supply and return line valves scaled by 2, 10 and 100 |
+
+| directory | content |
+|---|---|
+| `adiabatic_model/` | one W7-X conductor (1D), THEA benchmark case: no network, no transverse conduction, no induced losses; 2 J heat impulse at 80.0-80.1 m, prescribed current dump |
+| `convergence_study/` | copies of the WP deck with 7500, 10000, 20000 and 30000 elements per conductor (decks only) |
+| `validation_data/aab51/` | AAB51 measurement subset |
+| `validation_data/thea/` | THEA reference results |
+| `common/` | shared driver, measurement readers and figure library |
+| `combined_figures/` | output of the figure scripts that compare several models |
 
 Each model directory holds its OPENSC2 input deck (`simulation.yaml`,
 `conductor_CONDUCTOR_*.yaml`, auxiliary CSV files), a `run_model.py` that
@@ -36,17 +48,31 @@ hydraulic double layers of the coil (144.5-164.5 m each, 14000 elements
 each). The magnetic field along every double layer (`external_bfield.csv`)
 is the coil self-field at 17.6 kA and scales with the coil current. The
 transverse heat conduction through the turn and layer insulation is
-described by the patch tables `transverse_CONDUCTOR_*.csv`. The hydraulic
-network in `simulation.yaml` is the documented CEA Saclay winding circuit:
-supply reservoir, inlet filter, three pair trims feeding two double layers
-each, per-DL inlet headers, four outlet headers (DL1 | DL2+DL3 | DL4+DL5 |
-DL6), return manifold and return line.
+described by the patch tables `transverse_CONDUCTOR_*.csv`: every contact
+is a glass-epoxy layer with the shape factor 26.67 (jacket width 16 mm over
+0.6 mm, two half layers of the 0.6 mm turn insulation) and conducts
+according to the glass-epoxy conductivity correlation of OPENSC2
+(`docs/revised_transverse_heat_model.tex`).
+
+The hydraulic network in `simulation.yaml` is the CEA Saclay winding
+circuit: supply reservoir, supply line valve, inlet filter node, three
+inlet headers in series feeding two double layers each, four outlet headers
+(DL1 | DL2+DL3 | DL4+DL5 | DL6), one outlet valve per header, return
+manifold, return line valve and return reservoir. In the reference the four
+outlet valves are quadratic throttles (1.165e11, 2.864e10, 2.8e10 and
+1.101e11 Pa s²/kg² for outlets 1 to 4), sized for the measured 0.6 g/s per
+double layer before the quench; the supply and return line valves have
+1e8 Pa s²/kg².
 
 The runs are driven by `common/controller.py`:
 
 1. the supply reservoir follows the measured supply pressure PT2111 and
    temperature TT2113C; the simulation starts 1100 s before the measured
    quench on the 6.18 K plateau and sees the final staircase step to 6.28 K;
+   a model that has not detected at measured time -2 s sees the supply
+   temperature rise further at 3.6 mK/s (the slope of that last measured
+   step, `PRE_DETECTION_TEMPERATURE_RAMP_RATE`) until it detects, at
+   constant supply pressure;
 2. a quench is detected when the resistive voltage of any double layer
    reaches 0.5 V; 0.184 s later the coil current follows the measured dump
    (IAL-C1); from the detection on, the measured schedules are replayed
@@ -55,12 +81,30 @@ The runs are driven by `common/controller.py`:
    and writes `final_run_log.tsv` (double-layer voltages, outlet flows) and
    `hotspot_log.tsv` (hot spot of strand, jacket and epoxy per double layer).
 
-`wp_model_no_induced_losses` switches every induced-loss source off (deck
-keys zeroed and `--no-induced-losses` baked into its driver).
-`wp_model_no_network` has no network section: every channel sees the
-measured supply/return pressures and 6.1 K, no schedules are applied and the
-quench is started by a heat impulse. `wp_model_no_transv` has the transverse
-coupling tables removed.
+The variants:
+
+* `wp_model_full_open_outlets`: the four outlet valves are linear with
+  1 Pa s/kg, i.e. not throttling.
+* `wp_model_no_induced_losses`: every induced-loss source is off (deck keys
+  zeroed and `--no-induced-losses` baked into its driver).
+* `wp_model_no_transv`: the transverse coupling tables are removed.
+* `wp_model_no_network`: no network section. Every channel has the measured
+  supply and return pressures (5.9503 and 5.3319 bar) as fixed boundary
+  conditions, and its inlet temperature follows the measured supply
+  temperature TT2113C, so the quench develops from the inlet-temperature
+  step as in the network models. The mass flow is not prescribed.
+* `wp_model_bfield_rotated`: `external_bfield.csv` holds, within every turn,
+  the reference field shifted by 3/8 of the turn length (the position of the
+  winding start along the coil contour is uncertain); built by
+  `common/tools/build_bfield_rotation_models.py`, which also draws the field
+  along the double layers into the model directory.
+* `wp_model_insulation_conductance_0.5x`, `_2x`: the shape factor of the
+  transverse patches (13.33 and 53.33 instead of 26.67) and the
+  jacket-to-insulation contact resistance (0.004226 and 0.0010565 instead
+  of 0.002113 m²K/W) are scaled together.
+* `wp_model_increased_resistance_2x`, `_10x`, `_100x`: the quadratic
+  resistances of `supply_to_filter` and `to_return_line` are 2e8, 1e9 and
+  1e10 Pa s²/kg².
 
 ### The adiabatic model
 
@@ -68,7 +112,7 @@ coupling tables removed.
 one double layer at 4.1 K and 15320 A, 17000 elements (14450 of them in
 60-100 m), a 2 J heat impulse at 80.0-80.1 m, and the W7-X current dump
 prescribed in `external_current.csv`. There is no controller; the deck runs
-to 10 s.
+to 25 s.
 
 ## Requirements
 
@@ -79,59 +123,73 @@ All commands below are given from the repository root.
 ## Running a model
 
 ```
-.venv/bin/python models/w7x/wp_model_full/run_model.py
-.venv/bin/python models/w7x/wp_model_no_induced_losses/run_model.py
-.venv/bin/python models/w7x/wp_model_no_network/run_model.py
-.venv/bin/python models/w7x/wp_model_no_transv/run_model.py
-.venv/bin/python models/w7x/adiabatic_model/run_model.py
+.venv/bin/python models/w7x/<model>/run_model.py
 ```
+
+with `<model>` one of the directories above, for example
+`wp_model_throttled_outlets` or `adiabatic_model`.
 
 Every `run_model.py` carries the configuration of its model as defaults
 (`--help` lists them). Results are written to
 `<model>/simulation_results/<name>/Output/` (`W7X_QT` for the WP models,
 `W7X` for the adiabatic model) plus the two controller logs in the model
-directory. Wall-clock on one core of a 2024 workstation: about 3 h for
-`wp_model_full`, `wp_model_no_induced_losses` and `wp_model_no_transv`
-(most of it the 2400 s pre-quench settle), about 1.3 h for
-`wp_model_no_network`, about 20 min for `adiabatic_model`.
+directory. A WP model with network takes about 1 to 2 h on one core of a
+2024 workstation with two runs in parallel (`wp_model_insulation_conductance_2x`
+about 6 h); most of it is the pre-quench phase. The adiabatic model takes
+about 20 min.
 
 For a quick functional test, `--mesh-elements N --end-time T` run a reduced
 copy of the deck under `<model>/smoke_runs/` without touching the deck,
 for example
 
 ```
-.venv/bin/python models/w7x/wp_model_full/run_model.py --mesh-elements 300 --end-time 20
-.venv/bin/python models/w7x/wp_model_no_network/run_model.py --mesh-elements 3000 --end-time 3 --post-discharge 1.5
+.venv/bin/python models/w7x/wp_model_throttled_outlets/run_model.py --mesh-elements 300 --end-time 20
 .venv/bin/python models/w7x/adiabatic_model/run_model.py --mesh-elements 300 --end-time 1
 ```
 
-(the network models cannot reach their quench in a short run; the
-no-network model needs about 3000 elements per conductor for the 0.1 m heat
-impulse to ignite, it then detects at about 0.13 s and dumps; the
+(the WP models cannot reach their quench in a short run; the
 `make_figures.py` scripts accept `--model-dir <model>/smoke_runs/<run>` to
 draw from such a run).
 
 ## Figures
 
 ```
-.venv/bin/python models/w7x/<model>/make_figures.py       # after run_model.py
-.venv/bin/python models/w7x/make_combined_figures.py      # after all four WP runs
+.venv/bin/python models/w7x/<model>/make_figures.py                # after run_model.py
+.venv/bin/python models/w7x/make_combined_figures.py               # after the runs it compares
+.venv/bin/python models/w7x/make_insulation_conductance_figure.py
+.venv/bin/python models/w7x/make_dl4_margin_budget_figure.py
+.venv/bin/python models/w7x/make_thea_comparison_figures.py
 ```
 
 Per WP model, `figures/` receives the hot-spot time evolutions, the spatial
 snapshots before and after the quench and the CEA outlet-temperature
-comparison, and `publication-ready/` the publication set: detection voltage
-(model double layers against DUP11-3), outlet temperatures of the four
-groups against TT2100A-TT2103A and the 1D THEA run, group and double-layer
-flows, strand and channel-pressure profiles 2 s after the quench, strand
-hot spots. The no-network model draws the network-independent subset and the
-channel outlet temperatures instead of the group temperatures.
-`make_combined_figures.py` builds the 2 x 2 panels (full-feature, no induced
-losses, no network, no transverse conduction) of the detection voltage, the
-strand hot spots, the outlet temperatures of groups 2-4 and the strand
-profiles into `models/w7x/publication-ready/`. The adiabatic model's
-`make_figures.py` plots its hot spot against the THEA reference with the
-relative difference.
+comparison, and `publication-ready/` the publication set:
+
+* detection voltage (model double layers against DUP11-3);
+* outlet temperatures of the four groups against TT2100A-TT2103A and the
+  1D THEA run;
+* outlet flows of the four groups against the venturi flow meters
+  FI2100ANP, FI2101ANP, FI2102A and FI2103A (their transmitters rail from
+  +3.36 s on; the measured flows are a lower bound in the shaded interval);
+* double-layer inlet and outlet flows;
+* winding pressures at the supply and the return manifold against PT2111
+  and PT2115Bis;
+* strand and channel-pressure profiles 2 s after the quench;
+* strand hot spots.
+
+The no-network model draws the network-independent subset and the channel
+outlet temperatures instead of the group temperatures. The adiabatic
+model's `make_figures.py` plots its hot spot against the THEA reference
+with the relative difference.
+
+The comparing scripts write to `combined_figures/`:
+
+| script | figures | runs needed |
+|---|---|---|
+| `make_combined_figures.py` | 2 x 2 panels (reference, no induced losses, no network, no transverse conduction) of the detection voltage, the strand hot spots, the outlet temperatures of groups 2-4 and the strand profiles; winding pressures with open and with throttled outlets | reference, `no_induced_losses`, `no_network`, `no_transv`, `full_open_outlets` |
+| `make_insulation_conductance_figure.py` | strand hot spot and strand temperature at one saved position of one double layer (default DL2, 74.25 m) for the three insulation conductances | reference, `insulation_conductance_0.5x`, `_2x` |
+| `make_dl4_margin_budget_figure.py` | channel pressure, strand temperature, compression-only helium temperature and current-sharing temperature at one saved position (default DL4, 78.25 m) for the four runs of the 2 x 2 panels | as the 2 x 2 panels |
+| `make_thea_comparison_figures.py` | adiabatic model against THEA, two columns: strand hot spot over time and strand profile at 9 s on the left, relative and absolute difference on the right | `adiabatic_model` |
 
 All times in the WP figures are event times: the model detection is placed
 at the measured detection, +0.461 s after the fast-acquisition trigger; the
@@ -144,16 +202,18 @@ measurements the package needs (see `PROVENANCE.md` and `readme.txt` there):
 
 | sensor | quantity | role |
 |---|---|---|
-| PT2111, TT2113C | supply pressure (bar) and temperature (K) | drive the supply reservoir of the WP runs |
+| PT2111, TT2113C | supply pressure (bar) and temperature (K) | drive the supply reservoir of the WP runs; winding-pressure figures |
 | IAL-C1 | coil current (A) | dump waveform applied at the model discharge |
 | DUP11-3 | compensated voltage of layers (1,2)-(3,4) (V, clips at 1 V) | detection-voltage figures |
 | TT2100A ... TT2103A | outlet temperatures of the four double-layer groups (K) | outlet-temperature figures |
+| PT2115Bis | winding outlet pressure (bar, 32 bar range) | winding-pressure figures |
+| FI2100ANP, FI2101ANP, FI2102A, FI2103A | outlet mass flows of the four groups (g/s, slow archive only) | outlet-flow figures |
 
 `Quench/` holds the fast event records (window -1.43 ... +8.57 s around the
 trigger, uppercase files 0.2 ms, lowercase 10 ms), `Slow/` the slow control
-archive of the same sensors trimmed to -4500 ... +300 s. The files keep the
-archive format (Latin-1 text, `dd/mm/yyyy hh:mm:ss.f value` rows in the slow
-archive). `common/measurement_data.py` reads them.
+archive trimmed to -4500 ... +300 s. The files keep the archive format
+(Latin-1 text, `dd/mm/yyyy hh:mm:ss.f value` rows in the slow archive).
+`common/measurement_data.py` reads them.
 
 `validation_data/thea/` holds the THEA results: the hot-spot histories of the
 W7-X benchmark case (`high_fidelity_data_*.csv`, compared with
@@ -165,11 +225,11 @@ W7-X benchmark case (`high_fidelity_data_*.csv`, compared with
 
 | module | purpose |
 |---|---|
-| `constants.py` | event-time conventions (simulation start -1100 s, detection +0.461 s, dump delay 0.184 s) |
+| `constants.py` | event-time conventions (simulation start -1100 s, detection +0.461 s, dump delay 0.184 s, pre-detection temperature ramp) |
 | `measurement_data.py` | readers of the fast and slow measurement files |
 | `controller.py` | `QuenchTestController`: schedules, detection, discharge, logs |
 | `run_wp_model.py` | command line of the drivers, reduced-deck smoke runs |
 | `figure_library.py` | data access and standard figures of a WP run |
 | `publication_figures.py` | publication figures of a WP run |
 | `no_network_figures.py` | figure set of the run without network |
-| `tools/` | one-off scripts that built `validation_data/aab51` and `adiabatic_model/external_current.csv` |
+| `tools/` | one-off scripts that built `validation_data/aab51`, `adiabatic_model/external_current.csv` and `wp_model_bfield_rotated` |

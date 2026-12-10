@@ -24,11 +24,11 @@ import yaml
 from .constants import POST_DISCHARGE_DURATION
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-SOURCE_CODE = REPOSITORY_ROOT / "source_code"
+# The opensc2 package is imported from this checkout.
 
 os.environ.setdefault("MPLBACKEND", "Agg")  # never open figure windows
-if str(SOURCE_CODE) not in sys.path:
-    sys.path.insert(0, str(SOURCE_CODE))
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 
 def prepare_scratch_deck(model_directory: Path, mesh_elements, end_time) -> Path:
@@ -102,6 +102,8 @@ def _resolve_run_directory(arguments) -> Path:
 def main(model_directory: Path, *, coupling_tau: float = 58e-3,
          induced_losses: bool = True, apply_schedules: bool = True,
          post_discharge: float = POST_DISCHARGE_DURATION,
+         prescribe_inlet_temperature: bool = False,
+         event_snapshot_times: tuple = (),
          description: str | None = None, argv=None) -> None:
     """Run a WP model under the quench-test controller.
 
@@ -132,11 +134,23 @@ def main(model_directory: Path, *, coupling_tau: float = 58e-3,
         help="zero coupling, eddy and hysteresis losses on every strand and "
         "jacket (takes precedence over --coupling-tau)",
     )
+    parser.add_argument(
+        "--prescribe-inlet-temperature", action="store_true",
+        default=prescribe_inlet_temperature,
+        help="models without hydraulic network: the channel inlet "
+        "temperature follows the measured TT2113C trace",
+    )
+    parser.add_argument(
+        "--event-snapshot-times", type=float, nargs="*",
+        default=list(event_snapshot_times),
+        help="event times (s) of additional spatial snapshots, scheduled at "
+        "the model detection",
+    )
     _add_smoke_arguments(parser)
     arguments = parser.parse_args(argv)
     run_directory = _resolve_run_directory(arguments)
 
-    from simulation import Simulation  # noqa: E402
+    from opensc2.simulation import Simulation  # noqa: E402
 
     from .controller import QuenchTestController
 
@@ -146,6 +160,8 @@ def main(model_directory: Path, *, coupling_tau: float = 58e-3,
         post_discharge_duration=arguments.post_discharge,
         induced_losses=not arguments.no_induced_losses,
         coupling_tau=arguments.coupling_tau,
+        prescribe_inlet_temperature=arguments.prescribe_inlet_temperature,
+        event_snapshot_times=tuple(arguments.event_snapshot_times),
     )
     simulation = Simulation(str(run_directory) + "/", step_callback=controller)
     try:
@@ -176,6 +192,6 @@ def run_plain(model_directory: Path, *, description: str | None = None,
     arguments = parser.parse_args(argv)
     run_directory = _resolve_run_directory(arguments)
 
-    from simulation import Simulation  # noqa: E402
+    from opensc2.simulation import Simulation  # noqa: E402
 
     Simulation(str(run_directory) + "/").run()

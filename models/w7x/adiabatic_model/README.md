@@ -7,7 +7,7 @@ the refined zone 60-100 m, a 2 J heat impulse (200 W/m over 0.1 m for 0.1 s)
 at 80.0-80.1 m and the W7-X current dump prescribed in `external_current.csv`
 (detection delay 0.895 s). The magnetic field scales with the current. No
 hydraulic network, no transverse conduction, no induced losses; the deck
-runs to 10 s with the BDF2 stepper and error-controlled time steps.
+runs to 25 s with the BDF2 stepper and error-controlled time steps.
 
 ```
 .venv/bin/python models/w7x/adiabatic_model/run_model.py     # ~20 min

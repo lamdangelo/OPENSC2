@@ -1,4 +1,4 @@
-"""Figures of the wp_model_no_transv run (run run_model.py first).
+"""Figures of the revised_wp_model_no_transv run (run run_model.py first).
 
 figures/            hot-spot time evolutions, spatial snapshots and the CEA
                     outlet-temperature comparison
@@ -7,7 +7,7 @@ publication-ready/  the publication set (detection voltage, outlet
                     hot spots)
 
 Usage:
-    .venv/bin/python models/w7x/wp_model_no_transv/make_figures.py [--model-dir DIR]
+    .venv/bin/python models/w7x/revised_wp_model_no_transv/make_figures.py [--model-dir DIR]
 """
 
 import argparse

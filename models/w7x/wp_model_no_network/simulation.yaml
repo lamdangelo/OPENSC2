@@ -1,11 +1,11 @@
 format: opensc2-yaml/1
 simulation:
   name: W7X_QT
-  end_time: 15.0
+  end_time: 10000.0
   time_stepping:
     adaptivity: ERROR_CONTROLLED
     minimum_step: 0.001
-    maximum_step: 0.1
+    maximum_step: 1.0
     tolerance: 0.003
     reference_time: 0
     reference_duration: 10

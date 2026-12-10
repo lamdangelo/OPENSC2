@@ -131,8 +131,8 @@ hydraulic_network:
     kind: valve
     from: outlet4_header
     to: return_manifold
-    linear_resistance: 1.0
-    quadratic_resistance: 0.0
+    linear_resistance: 0.0
+    quadratic_resistance: 1.101e+11
     inertance: 0.0
     initial_mass_flow: 0.0006
     
@@ -140,8 +140,8 @@ hydraulic_network:
     kind: valve
     from: outlet3_header
     to: return_manifold
-    linear_resistance: 1.0
-    quadratic_resistance: 0.0
+    linear_resistance: 0.0
+    quadratic_resistance: 2.8e+10
     inertance: 0.0
     initial_mass_flow: 0.0012
     
@@ -149,8 +149,8 @@ hydraulic_network:
     kind: valve
     from: outlet2_header
     to: return_manifold
-    linear_resistance: 1.0
-    quadratic_resistance: 0.0
+    linear_resistance: 0.0
+    quadratic_resistance: 2.864e+10
     inertance: 0.0
     initial_mass_flow: 0.0012
  
@@ -158,8 +158,8 @@ hydraulic_network:
     kind: valve
     from: outlet1_header
     to: return_manifold
-    linear_resistance: 1.0
-    quadratic_resistance: 0.0
+    linear_resistance: 0.0
+    quadratic_resistance: 1.165e+11
     inertance: 0.0
     initial_mass_flow: 0.0006
     

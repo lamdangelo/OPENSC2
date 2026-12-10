@@ -115,15 +115,27 @@ def smoothed_measurement(measured_time, measured, fast_spacing=1e-3):
 DETECTION_WINDOW = (-3.0, 3.0)
 
 
+# Opaque light red (EPS has no transparency) of the raw measured trace.
+RAW_LIGHT_RED = "#f4b6b6"
+
+
 def draw_detection_voltage(axis, log, log_time, smoothed=False,
-                           window=DETECTION_WINDOW):
+                           window=DETECTION_WINDOW, raw_background=False):
     """Measured DUP11-3 trace (raw, or its least-squares spline with
     ``smoothed`` so the pre-quench noise band does not dominate the log
     axis) against the modelled double-layer voltages, into ``axis``.
+    With ``raw_background`` the raw trace is drawn in light red behind
+    all other curves of the smoothed variant.
     Returns (handles, labels) in legend order."""
     measured_time, measured = md.merged_schedule(
         f"{gf.DETECTION_SENSOR}_ai", gf.DETECTION_SENSOR, window=window
     )
+    raw_handle = None
+    if smoothed and raw_background:
+        (raw_handle,) = axis.plot(
+            measured_time, np.abs(measured) + 1e-6, "-", color=RAW_LIGHT_RED,
+            lw=1.0, label="DUP11-3, raw", zorder=1,
+        )
     if smoothed:
         measured_time, measured = smoothed_measurement(measured_time, measured)
         label, style = "DUP11-3, least-squares spline (clips 1V)", "r--"
@@ -143,7 +155,9 @@ def draw_detection_voltage(axis, log, log_time, smoothed=False,
     handles, labels = axis.get_legend_handles_labels()
     if smoothed:
         # Measurement as the last legend entry, after DL1..DL6.
-        handles, labels = handles[1:] + handles[:1], labels[1:] + labels[:1]
+        first = 2 if raw_handle is not None else 1
+        handles = handles[first:] + handles[:first][::-1]
+        labels = labels[first:] + labels[:first][::-1]
     return handles, labels
 
 
@@ -313,19 +327,101 @@ def cea_comparison_groups_234(network, model_time, output_directory,
 
 
 # 4. Coil inlet: TT2104A vs filter node ---------------------------------
+# Measured outlet mass flow of each outlet group (slow archive, g/s).
+OUTLET_FLOW_SENSORS = {1: "FI2100ANP_sb", 2: "FI2101ANP_sb",
+                       3: "FI2102A_sb", 4: "FI2103A_sb"}
+# Measured time from which the outlet venturi transmitters (PDT2100A-2103A,
+# 1000 mbar range) are railed: the first of the four (PDT2101A / PDT2102A;
+# the others follow by +3.77 s). They stay railed beyond +100 s.
+VENTURI_RAIL_START = 3.36
+
+
 def outlet_flows(network, model_time, output_directory):
+    """Mass flow of the four outlet groups, simulated (solid) vs measured
+    (dashed, markers at the ~1 s samples of the slow archive). The measured
+    flows are lower bounds while the venturi transmitters are railed (from
+    about +3.4 s)."""
     window = (-1.0, 9.0)
-    figure, axis = plt.subplots(figsize=(6.4, 4.5), constrained_layout=True)
+    figure, axis = plt.subplots(figsize=(9.0, 4.5), constrained_layout=True)
+    shade = axis.axvspan(
+        VENTURI_RAIL_START, window[1], color="0.85", lw=0, zorder=0,
+        label="measured: lower bound\n(venturi transmitters railed)",
+    )
     for group in (1, 2, 3, 4):
         flow = network[f"mass_flow_rate_outlet{group}_to_return (kg/s)"] * 1e3
         model_t, model_flow = gf.in_window(model_time, flow, window)
         axis.plot(model_t, model_flow, "-", color=gf.GROUP_COLOURS[group],
-                  lw=2.0, label=f"Outlet {group}")
+                  lw=2.0, label=f"Outlet {group} simulated")
+        measured_time, measured = gf.in_window(
+            *md.read_slow_signal(OUTLET_FLOW_SENSORS[group]), window
+        )
+        axis.plot(measured_time, measured, "--", color=gf.GROUP_COLOURS[group],
+                  lw=1.5, marker=DL_MARKERS[group - 1], markersize=5,
+                  label=f"Outlet {group} measured")
     axis.axhline(0.0, color="black", ls="--", lw=2.0, zorder=1)
     axis.set_ylabel("mass flow rate (g/s)")
-    axis.legend(fontsize=LEGEND_FONT)
     event_axis(axis, window)
+    # Legend filled column by column: simulated left, measured right.
+    handles, labels = axis.get_legend_handles_labels()
+    shade_label, handles, labels = labels[0], handles[1:], labels[1:]
+    # Legend right of the plot: simulated, measured, then the shading.
+    figure.legend(handles[0::2] + handles[1::2] + [shade],
+                  labels[0::2] + labels[1::2] + [shade_label],
+                  loc="outside right center", ncol=1, fontsize=LEGEND_FONT,
+                  frameon=True)
     return save(figure, output_directory, "outlet_flows")
+
+
+# 5. Winding pressures: supply and return vs PT2111 / PT2115Bis ----------
+WINDING_PRESSURES = (
+    # label, network node, measured sensor, colour
+    ("Inlet", "supply", "PT2111", "tab:blue"),
+    ("Filter node", "filter", None, "tab:green"),
+    ("Outlet", "return_manifold", "PT2115Bis", "tab:red"),
+)
+
+
+WINDING_PRESSURE_WINDOW = (-1.0, 15.0)
+
+
+def draw_winding_pressures(axis, network, model_time,
+                           window=WINDING_PRESSURE_WINDOW,
+                           predictions_only=False):
+    """Winding inlet and outlet pressure, simulated (thick) vs measured
+    (dashed). The supply node is driven by the measured PT2111 (replayed
+    from the model detection); the filter node behind the inlet restriction
+    (no sensor) and the return manifold are predictions.
+
+    ``predictions_only`` leaves out the simulated supply pressure (it
+    follows the measured one) and the filter node."""
+    for label, node, sensor, colour in WINDING_PRESSURES:
+        if predictions_only and sensor is None:
+            continue
+        if not (predictions_only and node == "supply"):
+            model_t, model_pressure = gf.in_window(
+                model_time, network[f"pressure_{node} (Pa)"] / gf.BAR, window
+            )
+            axis.plot(model_t, model_pressure, "-", color=colour, lw=2.5,
+                      label=f"{label} simulated")
+        if sensor is None:
+            continue
+        measured_time, measured = md.merged_schedule(
+            f"{sensor}_ai", sensor, window=window, slow_tail=True
+        )
+        # Without its simulated twin the measured inlet is dotted, to tell
+        # it from the measured outlet.
+        style = ":" if predictions_only and node == "supply" else "--"
+        axis.plot(measured_time, measured, style, color=colour, lw=1.5,
+                  label=f"{label} measured ({sensor})")
+    axis.set_ylabel("pressure (bar)")
+    event_axis(axis, window)
+
+
+def winding_pressures(network, model_time, output_directory):
+    figure, axis = plt.subplots(figsize=(6.4, 4.0), constrained_layout=True)
+    draw_winding_pressures(axis, network, model_time, predictions_only=True)
+    axis.legend(loc="upper left", fontsize=1.1 * LEGEND_FONT, frameon=True)
+    return save(figure, output_directory, "winding_pressures")
 
 
 # 8. Computed mass flow at the double-layer inlets ---------------------
@@ -378,6 +474,12 @@ def dl_flows_combined(model_directory, alignment, output_directory):
     right.set_title("Outlet flows")
     left.set_ylabel("mass flow rate (g/s)")
     right.set_ylabel("mass flow rate (g/s)")
+    # Common y-axis: both panels span the lowest and the highest flow of
+    # either end.
+    limits = (min(left.get_ylim()[0], right.get_ylim()[0]),
+              max(left.get_ylim()[1], right.get_ylim()[1]))
+    left.set_ylim(limits)
+    right.set_ylim(limits)
     handles, labels = left.get_legend_handles_labels()
     figure.legend(handles, labels, loc="outside lower center", ncol=6,
                   fontsize=LEGEND_FONT, frameon=True)
@@ -465,10 +567,14 @@ def channel_pressure_profiles(model_directory, alignment, event_time,
 
 
 # 5. Strand hot spot of every DL ----------------------------------------
-def draw_strand_hotspots(axis, hotspot_log, alignment):
+def draw_strand_hotspots(axis, hotspot_log, alignment, double_layers=None):
+    """Strand hot spot of every double layer, or of the subset
+    ``double_layers`` (each keeps its colour and marker)."""
     time = gf.to_event_time(hotspot_log["time"].to_numpy(), alignment)
     visible = time >= gf.QUENCH_ZOOM_START
     for double_layer, marker in zip(range(1, 7), DL_MARKERS):
+        if double_layers and double_layer not in double_layers:
+            continue
         hotspot = hotspot_log[f"strand_max_DL{double_layer}"].to_numpy()
         axis.plot(time[visible], hotspot[visible], "-", lw=1.5,
                   color=DL_VIRIDIS[double_layer - 1], marker=marker,
@@ -480,11 +586,16 @@ def draw_strand_hotspots(axis, hotspot_log, alignment):
     axis.grid(alpha=0.3)
 
 
-def strand_hotspots(hotspot_log, alignment, output_directory):
+def strand_hotspots(hotspot_log, alignment, output_directory,
+                    double_layers=None):
+    """``double_layers`` restricts the figure to a subset, named in the
+    stem (``strand_hotspot_DL1``) instead of ``all_dl``."""
     figure, axis = plt.subplots(figsize=(6.4, 5.0), constrained_layout=True)
-    draw_strand_hotspots(axis, hotspot_log, alignment)
+    draw_strand_hotspots(axis, hotspot_log, alignment, double_layers)
     legend_below(figure, ncol=6)
-    return save(figure, output_directory, "strand_hotspot_all_dl")
+    selection = ("".join(f"DL{n}" for n in double_layers) if double_layers
+                 else "all_dl")
+    return save(figure, output_directory, f"strand_hotspot_{selection}")
 
 
 def generate(model_directory: Path, output_directory: Path | None = None) -> Path:
@@ -514,6 +625,7 @@ def generate(model_directory: Path, output_directory: Path | None = None) -> Pat
     cea_comparison_groups_234(network, model_time, output_directory,
                               width=6.4, suffix="_narrow")
     outlet_flows(network, model_time, output_directory)
+    winding_pressures(network, model_time, output_directory)
     dl_end_flows(model_directory, alignment, output_directory, end="inlet")
     dl_end_flows(model_directory, alignment, output_directory, end="outlet")
     dl_flows_combined(model_directory, alignment, output_directory)

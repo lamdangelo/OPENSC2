@@ -53,10 +53,10 @@ components:
   operations:
     hydraulic_boundary_condition: 1
     boundary_values_from_file: false
-    inlet_temperature: 6.1
-    outlet_temperature: 6.1
-    initial_temperature: 6.1
-    initial_temperature_outlet: 6.1
+    inlet_temperature: 6.176
+    outlet_temperature: 6.176
+    initial_temperature: 6.176
+    initial_temperature_outlet: 6.176
     inlet_pressure: 595030.0
     outlet_pressure: 533190.0
     initial_pressure: 595030.0
@@ -117,8 +117,8 @@ components:
     heat_flux_time_end: 0.1
     joule_heating_fraction: 1
     initial_temperature_mode: 0
-    inlet_temperature: 6.1
-    outlet_temperature: 6.1
+    inlet_temperature: 6.176
+    outlet_temperature: 6.176
     current_sharing_temperature_evaluation: 0
     magnetic_field_scales_with_current: true
     coupling_loss_time_constant: 0.058
@@ -162,8 +162,8 @@ components:
     heat_flux_time_start: 0
     heat_flux_time_end: 0
     initial_temperature_mode: 0
-    inlet_temperature: 6.1
-    outlet_temperature: 6.1
+    inlet_temperature: 6.176
+    outlet_temperature: 6.176
     eddy_loss_geometry_constant: 4.4437e-09
 - identifier: Z_JACKET2_D5
   kind: Z_JACKET
@@ -203,8 +203,8 @@ components:
     heat_flux_time_start: 0
     heat_flux_time_end: 0
     initial_temperature_mode: 1
-    inlet_temperature: 6.1
-    outlet_temperature: 6.1
+    inlet_temperature: 6.176
+    outlet_temperature: 6.176
     transverse_coupling_file: transverse_CONDUCTOR_500.csv
 coupling_component_order:
 - Environment
@@ -257,17 +257,19 @@ grid:
   maximum_number_of_nodes: 14050
 diagnostics:
   spatial_distribution_times:
-  - 0.5
-  - 1.0
-  - 2.0
-  - 3.0
-  - 4.0
-  - 5.0
-  - 6.0
-  - 8.0
-  - 10.0
-  - 12.0
-  - 15.0
+  - 300.0
+  - 500.0
+  - 700.0
+  - 900.0
+  - 1100.0
+  - 1400.0
+  - 1800.0
+  - 2000.0
+  - 2200.0
+  - 2400.0
+  - 2600.0
+  - 2700.0
+  - 2730.0
   time_evolution_positions:
   - 24.075
   - 80.25

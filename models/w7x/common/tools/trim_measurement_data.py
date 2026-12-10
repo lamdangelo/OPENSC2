@@ -38,16 +38,21 @@ EVENT_SENSORS = {
     "TT2103A": "outlet temperature double layer (11,12), figures",
     "PT2111": "supply pressure, drives the supply reservoir",
     "TT2113C": "supply temperature, drives the supply reservoir",
+    "PT2115Bis": "winding outlet pressure (32 bar range), figures",
 }
 # Slow-archive files (Slow/), trimmed to the window.
 SLOW_SENSORS = (
     "DUP11-3_ai", "TT2100A_ai", "TT2101A_ai", "TT2102A_ai", "TT2103A_ai",
-    "PT2111_ai", "TT2113C_ai",
+    "PT2111_ai", "TT2113C_ai", "PT2115Bis_ai",
+    # Outlet mass flows of the four outlet groups (g/s, derived by the
+    # facility from the outlet venturis; slow archive only).
+    "FI2100ANP_sb", "FI2101ANP_sb", "FI2102A_sb", "FI2103A_sb",
 )
 
 
 def event_file(source: Path, sensor: str) -> Path:
-    matches = sorted(source.glob(f"Quench/[qQ]*_C1_{sensor}_ai.txt"))
+    # The archive holds several captures; the package uses the 14:51 quench.
+    matches = sorted(source.glob(f"Quench/[qQ]070306-14_51_C1_{sensor}_ai.txt"))
     if not matches:
         raise FileNotFoundError(sensor)
     return matches[0]  # uppercase (0.2 ms) sorts first when it exists
@@ -157,7 +162,11 @@ def main() -> None:
             "",
             "Only these sensors are used: PT2111 / TT2113C drive the supply reservoir of",
             "the winding-pack runs, IAL-C1 provides the dump waveform, DUP11-3 and",
-            "TT2100A-TT2103A are compared with the simulations in the figures.",
+            "TT2100A-TT2103A, PT2115Bis and the outlet flows FI2100ANP, FI2101ANP,",
+            "FI2102A and FI2103A are compared with the simulations in the figures.",
+            "The outlet flows are lower bounds while their venturi transmitters",
+            "(PDT2100A-PDT2103A, 1000 mbar range) are railed, from about +3.4 s to",
+            "+104...+151 s.",
             "",
         ]
     )
