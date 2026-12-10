@@ -5,9 +5,23 @@ All notable changes to OPENSC² are documented in this file. The format follows
 [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+...
+
+## [2.1.0] - 2026-12-10
 
 ### Added
 
+- Winding-pack description of the transverse insulation contacts: an optional
+  top-level `winding_pack:` section of `simulation.yaml` (conductors in
+  stacking order, layers per conductor, turns per layer, insulation width,
+  thickness and material per contact type, optional casing sink and explicit
+  extra contacts) from which the turn-to-turn, layer-to-layer and
+  conductor-to-conductor contacts are generated
+  (`opensc2/components/solid/winding_pack.py`). It replaces the hand-written
+  `transverse_coupling_file` patch files, which keep working; a component may
+  use only one of the two. `write_transverse_coupling_files`
+  (`opensc2/adapters/output/transverse_coupling_writer.py`) writes generated
+  contacts in the patch-file format.
 - Material law for the transverse insulation coupling: a patch row
   `..., shape_factor, material` (for example `26.67, ge`) takes the insulation
   conductance from the thermal conductivity correlation of the material; the
@@ -135,3 +149,4 @@ performance work since then.
 - Headless runs no longer force the Tk matplotlib backend.
 
 [2.0.0]: https://github.com/lamdangelo/OPENSC2/releases/tag/v2.0.0
+[2.1.0]: https://github.com/lamdangelo/OPENSC2/releases/tag/v2.1.0

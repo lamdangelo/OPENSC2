@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "OPENSC2"
-version = "2.0.0"
+version = "2.1.0"
 authors = [{name = "MAHTEP Group (PoliTo), SRS Group (IPP)"}]
 readme = "README.md"
 requires-python = ">=3.11"
