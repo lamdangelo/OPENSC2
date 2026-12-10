@@ -49,7 +49,7 @@ VARIANTS = {
 DOUBLE_LAYERS = range(1, 7)
 TURNS_PER_DOUBLE_LAYER = 18
 DECK_PATTERNS = ("simulation.yaml", "conductor_CONDUCTOR_*.yaml",
-                 "transverse_CONDUCTOR_*.csv", "external_current.csv")
+                 "external_current.csv")
 
 RUN_MODEL = '''"""Run the {name} model.
 

@@ -205,7 +205,6 @@ components:
     initial_temperature_mode: 1
     inlet_temperature: 6.176
     outlet_temperature: 6.176
-    transverse_coupling_file: transverse_CONDUCTOR_200.csv
 coupling_component_order:
 - Environment
 - CHAN1_D2

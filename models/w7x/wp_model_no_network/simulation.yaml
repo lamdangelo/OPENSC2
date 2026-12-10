@@ -20,3 +20,27 @@ conductors:
 - file: conductor_CONDUCTOR_400.yaml
 - file: conductor_CONDUCTOR_500.yaml
 - file: conductor_CONDUCTOR_600.yaml
+winding_pack:
+  # Transverse heat conduction between turns, layers and double layers:
+  # every contact is a glass-epoxy slab of the jacket width (16 mm) and of
+  # two half layers of the 0.6 mm turn insulation.
+  conductors:
+  - CONDUCTOR_100
+  - CONDUCTOR_200
+  - CONDUCTOR_300
+  - CONDUCTOR_400
+  - CONDUCTOR_500
+  - CONDUCTOR_600
+  layers_per_conductor: 2
+  turns_per_layer: 9
+  layer_winding: reversed
+  contact_component: Z_JACKET2
+  insulation:
+    material: ge
+    contact_width: 16.0e-3
+    turn_to_turn:
+      thickness: 0.6e-3
+    layer_to_layer:
+      thickness: 0.6e-3
+    conductor_to_conductor:
+      thickness: 0.6e-3
